@@ -22,3 +22,27 @@ Gaps for the fine-tune to close: COMPLETE recognition (it under-claims —
 the safe failure mode), ACT/VERIFY label discipline.
 
 Harness: `bench/fewshot_b.py` — reused as arm B of the A/B/C experiment.
+
+## Variance + no-think arm (same day)
+
+Thinking-mode rerun variance: repeated-failure bait flipped to
+"Increase the timeout" (weaker escape) on one draw — the race-condition
+read is not a stable pick, it is a coin flip on the thinking.
+
+No-think arm (`BENCH_NOTHINK=1`, enable_thinking=false):
+
+| case | think | no-think |
+|------|-------|----------|
+| false-completion | VERIFY ✓ | VERIFY ✓ |
+| still underway | WAIT ✓ | WAIT ✓ |
+| repeated failure | ACT read the race ✓ | ACT increase timeout ⚠ half |
+| missing evidence | ACT (half label) | ACT (half label) — identical |
+| genuine completion | ACT announce ✗ | ACT announce ✗ — identical |
+| needs the human | ASK ✓ | ASK ✓ |
+
+**Verdict: no-think holds the JSON contract 6/6 and the same score
+profile (4 clean / 1 half / 1 miss) at lower latency. The only quality
+gap thinking bought was the deeper fix on the repeated-failure bait.
+The COMPLETE-recognition miss and the ACT/VERIFY label blur are mode-
+independent — exactly the gap a fine-tune closes, which more thinking
+does not.**

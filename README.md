@@ -182,6 +182,12 @@ System-2 builds the cathedral. System-1 keeps the builders building.
 That Guy doesn't do the work — he tells you what to do and which brain
 should do it, so you never stand there deciding what to decide.
 
+**The Sheriff (owner canon, 12-11):** That Guy is like an AI sheriff
+enforcing the Lore. Only the sheriff can allow/accept — iaw the Lore.
+His gates ARE the law: a low-confidence verdict is not shyness, it is
+the sheriff refusing to accept what the Lore doesn't back. Blocked means
+the sheriff said no; come back with a better case.
+
 ## The watchdog — the prod loop (Ralph Wiggum technique)
 
 `watchdog.py` is stupid persistence, house-grade: THAT GUY decides THE next

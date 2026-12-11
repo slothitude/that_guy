@@ -153,9 +153,11 @@ def _better(a: dict | None, b: dict) -> dict:
 
 def decide(ctx: dict, model: str | None = None,
            escalate: str | None = None) -> dict:
-    primary = model or os.environ.get("THAT_GUY_D1_MODEL", "d1-2B")
+    # d1-2B RETIRED (owner 12-11): the goal-loop gate runs on d1-omni;
+    # no escalation sibling while d1-2B is out of the pool.
+    primary = model or os.environ.get("THAT_GUY_D1_MODEL", "d1-omni")
     alt = (escalate if escalate is not None
-           else os.environ.get("THAT_GUY_D1_ESCALATE", "d1-omni"))
+           else os.environ.get("THAT_GUY_D1_ESCALATE", ""))
     floor = float(os.environ.get("THAT_GUY_D1_MIN_CONF", "0.6"))
     passes = max(1, int(os.environ.get("THAT_GUY_D1_PASSES", "2")))
 

@@ -67,6 +67,9 @@ SETTINGS_PATH = os.environ.get(
 MEMORY_PATH = os.environ.get(
     "THAT_GUY_MEMORY",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory.jsonl"))
+TRAIN_PATH = os.environ.get(
+    "THAT_GUY_TRAIN",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "train.jsonl"))
 VIRTUAL = "that-guy"
 CTX_DECLARE = 65536   # declared window for the virtual model (Hermes' 64k gate)
 
@@ -193,6 +196,81 @@ def log(msg: str) -> None:
             pass
 
 
+# ------------------------------------------------- systemone shim + data ----
+
+def capture_train(kind: str, payload_in: dict, payload_out,
+                  latency_ms: int, model: str) -> None:
+    """THE LORA FLYWHEEL (owner 12-11): every decision the shim serves is
+    one training example — state + questions in, verdicts out. Verified
+    outcomes join later; capture never blocks serving."""
+    try:
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "kind": kind,
+               "model": model, "latency_ms": latency_ms,
+               "request": payload_in, "response": payload_out}
+        with open(TRAIN_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception as e:
+        log(f"train capture failed: {type(e).__name__}: {e}")
+
+
+def systemone_shim(payload: dict) -> dict:
+    """/v1/systemone on the decider — same contract as the d1 lane:
+    {model, state, questions:{name:{type,instructions,question,choices,
+    criteria}}} -> {answers:{name:{type,score,legend,probabilities,
+    confidence,choice}}}. Backed by decide_json (few-shot, no-think);
+    every call captured for the LoRA decision-model dataset."""
+    state = str(payload.get("state") or "")
+    questions = payload.get("questions") or {}
+    t0 = time.time()
+    raw_answers = router.decide_json(state, questions)
+    latency = int((time.time() - t0) * 1000)
+    answers = {}
+    for name, q in questions.items():
+        crit = q.get("criteria") or q.get("choices") or []
+        d = raw_answers.get(name) or {}
+        score = d.get("score")
+        conf = d.get("confidence")
+        legend = {str(i): c for i, c in enumerate(crit)}
+        probs = {}
+        if isinstance(score, int) and 0 <= score < len(crit) and conf is not None:
+            rest = round((1.0 - conf) / max(len(crit) - 1, 1), 4)
+            probs = {str(i): (conf if i == score else rest)
+                     for i in range(len(crit))}
+        answers[name] = {"type": q.get("type", "score"), "score": score,
+                         "legend": legend, "probabilities": probs,
+                         "confidence": conf,
+                         "choice": legend.get(str(score))
+                         if isinstance(score, int) else None}
+    capture_train("systemone", {"state": state[:2000], "questions": questions},
+                  {"decisions": raw_answers}, latency,
+                  payload.get("model") or router.MODEL_SYS1)
+    return {"answers": answers, "that_guy": {
+        "decider": router.MODEL_SYS1,
+        "note": "d1-2B retired 12-11 — shim over the hermes-lineage decider; "
+                "model-typed confidence until the LoRA adapter lands"}}
+
+
+def proxy_chat(payload: dict) -> dict:
+    """Raw passthrough to llama-swap (no routing, no verify) — for
+    consumers that need an unmanaged brain call, captured for training."""
+    model = payload.get("model") or router.BRAINS[0]
+    t0 = time.time()
+    body = {k: v for k, v in payload.items() if k != "stream"}
+    req = urllib.request.Request(UPSTREAM + "/chat/completions",
+                                 data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"},
+                                 method="POST")
+    with urllib.request.urlopen(req, timeout=600) as r:
+        reply = json.loads(r.read().decode())
+    capture_train("chat", {"model": model, "messages": payload.get("messages")[:None]
+                           if isinstance(payload.get("messages"), list) else [],
+                           "max_tokens": payload.get("max_tokens")},
+                  reply.get("choices", [{}])[0].get("message", {}),
+                  int((time.time() - t0) * 1000), model)
+    reply["that_guy"] = {"proxied": True}
+    return reply
+
+
 # -------------------------------------------------------------- memory ----
 
 def remember(entry: dict) -> None:
@@ -301,11 +379,17 @@ def handle_chat(payload: dict, emit=None) -> dict:
     content = content_of(reply)
     if not content.strip() and not tool_turn:
         # a thinking model can burn the whole cap on reasoning and ship
-        # empty content (seen live 12-11) — one retry at double budget.
+        # empty content (seen live 12-11) — the retry doubles the budget
+        # AND turns thinking off: no-think is what guarantees content.
         # A tool_call turn is NOT empty: it is the consumer's fuel.
         emit({"stage": "retry", "brain": brain, "why": "empty content",
-              "max_tokens": max_tokens * 2})
-        reply = upstream_chat(brain, messages, max_tokens * 2, payload=payload)
+              "max_tokens": max_tokens * 2, "thinking": "off"})
+        retry_payload = dict(payload or {})
+        retry_payload["chat_template_kwargs"] = {
+            **(retry_payload.get("chat_template_kwargs") or {}),
+            "enable_thinking": False}
+        reply = upstream_chat(brain, messages, max_tokens * 2,
+                              payload=retry_payload)
         msg0 = (reply.get("choices") or [{}])[0].get("message") or {}
         tool_turn = bool(msg0.get("tool_calls"))
         content = content_of(reply)
@@ -537,6 +621,36 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
+        if path in ("/v1/systemone", "/systemone"):
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                payload = self._body()
+            except Exception as e:
+                return self._send(400, {"error": {
+                    "message": f"bad body: {e}", "type": "invalid_request_error"}})
+            try:
+                return self._send(200, systemone_shim(payload))
+            except Exception as e:
+                _counters["errors"] += 1
+                return self._send(502, {"error": {
+                    "message": f"{type(e).__name__}: {e}", "type": "upstream_error"}})
+        if path in ("/v1/proxy/chat/completions", "/proxy/chat/completions"):
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                payload = self._body()
+            except Exception as e:
+                return self._send(400, {"error": {
+                    "message": f"bad body: {e}", "type": "invalid_request_error"}})
+            try:
+                return self._send(200, proxy_chat(payload))
+            except Exception as e:
+                _counters["errors"] += 1
+                return self._send(502, {"error": {
+                    "message": f"{type(e).__name__}: {e}", "type": "upstream_error"}})
         if path in ("/v1/chat/completions", "/chat/completions"):
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",

@@ -266,3 +266,33 @@ continuity between what it intends, what it does, what actually happens,
 and what it needs to do next.** That Guy doesn't do the work — he maintains
 the objective, gates every transition, and commits only what the evidence
 supports.
+
+## The learned controller — next phase
+
+The decider is currently the d1 recipe (closed-enum gates over the d1
+models). The next phase trains a **dedicated decision brain** from That
+Guy's own operational history:
+
+- **One lineage, two roles**: base = Qwen3-Hermes-4B (Apache-2.0). Hermes
+  stays the general worker, untouched. A **D1 adapter** (QLoRA, loaded
+  separately) learns the controller skill: selecting the next *justified*
+  action from evidence — **ACT / WAIT / VERIFY / ASK / BLOCK / COMPLETE**
+  — including that doing nothing is sometimes the intelligent decision.
+- **Data**: That Guy's own traces. Goal, Ledger state, last action,
+  observation, correct next decision, eventual outcome. **Verified
+  outcomes only** — a decision that happened to precede success is not
+  automatically a correct decision. Counterexamples in the set: false
+  completion, repeated actions, misleading observations, missing evidence.
+- **Method**: QLoRA on the 6GB 3060 (batch 1, gradient checkpointing,
+  modest sequence lengths). Confidence stays OUTSIDE the learned policy
+  at first — a model-typed confidence is not a calibrated probability;
+  the systemone gates keep scoring.
+- **The experiment**: same goals through (A) raw Hermes-4B prompt,
+  (B) Hermes-4B + the existing d1 prompts, (C) the fine-tuned adapter.
+  Measure false completion, unnecessary actions, recovery after failure,
+  decision accuracy, latency.
+- **The flywheel**: That Guy performs tasks -> the Ledger collects
+  decisions and outcomes -> trajectories become training data -> better
+  D1 -> better outcomes -> better data. Not fine-tuning a chatbot:
+  training a learned controller for an intelligent system, by the system
+  it controls.

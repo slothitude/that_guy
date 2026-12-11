@@ -171,10 +171,13 @@ Backends: `d1` (default, d1-2B → d1-omni escalation) · `d1_omni` (pinned) ·
 anything that speaks OpenAI (Hermes does) at it and every completion gets
 GSCL stages 2–6 invisibly:
 
-- **Dispatch**: ONE d1 round trip — lane (general→hermes-4b, coding→qwen4)
-  + depth (light/standard/heavy → budget + fanout). The ask rides in the
-  state; a verdict about a message d1 never saw is a coin toss wearing a
-  uniform. Pin by name (`"model": "qwen4"`) to skip.
+- **Dispatch**: ONE decider round trip — hermes-4b running the few-shot
+  decision prompt, no-think (d1-2B retired 12-11; one lineage, two roles) —
+  lane (general→hermes-4b, coding→qwen4) + depth (light/standard/heavy →
+  budget + fanout). The ask rides in the state; a verdict about a message
+  the decider never saw is a coin toss wearing a uniform. Confidence is
+  model-typed until the fine-tuned adapter. Pin by name
+  (`"model": "qwen4"`) to skip.
 - **Execute**: forwarded to the brain; `tools`/`tool_choice` ride through —
   agent turns pass their tool_calls back untouched (they are the
   consumer's fuel, not prose to judge).
@@ -195,6 +198,16 @@ GSCL stages 2–6 invisibly:
 
 Lives at Lappy `~/that_guy-endpoint/` (user unit `that-guy.service`,
 `:8186`, upstream llama-swap `:8180`). Hermes points at it as its provider.
+
+### Residency and co-existence
+
+Since d1-2B left the resident post there is **no persistent brain** — the
+card idles at 0 and the `brains` group (qwen4 + hermes-4b, `swap: true`)
+takes turns. They cannot co-exist: ~8.7 GiB demanded on a 6.14 GiB card.
+What CAN sit together: hermes-4b + d1-2B on demand (~5.4 GiB, if the old
+sheriff is ever resurrected), and same-brain parallel calls (fanout runs
+on one loaded llama-server instance — no double VRAM). The swap is
+seconds for hermes-4b; the decider keeps the peace.
 
 ### Control API
 
@@ -239,6 +252,20 @@ router never blocks on its own memory.
 
     python router.py pre "the ask"            -> brain + budget + fanout
     python router.py post "the ask" "answer"  -> verify verdict + escalate advice
+
+## Bench — the A/B/C experiment
+
+`bench/` holds the harness and results for deciding whether the learned
+controller is real:
+
+- **Arm B baseline (12-11)**: raw hermes-4b, few-shot decision prompt, no
+  fine-tune — 6 bait cases, **4 clean / 1 half-label / 1 miss, 6/6 valid
+  JSON**. The dangerous failure mode (false completion) was refused; the
+  COMPLETE-recognition miss and ACT/VERIFY label blur are mode-independent
+  (think vs no-think identical profile, no-think faster). Files:
+  `B-fewshot-baseline-12-11.md`, harness `fewshot_b.py` (`BENCH_NOTHINK=1`).
+- Arm A (raw prompt) and arm C (the fine-tuned adapter) run the same
+  harness when they exist.
 
 ## The watchdog — GSCL at walking speed
 

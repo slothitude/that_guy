@@ -110,13 +110,15 @@ def _chat(model: str, messages: list, max_tokens: int = 500,
         return json.loads(r.read().decode())
 
 
-def decide_json(state: str, questions: dict,
-                timeout: int = TIMEOUT) -> dict:
+def decide_json(state: str, questions: dict, timeout: int = TIMEOUT,
+                model: str | None = None) -> dict:
     """The decision core: one chat call to the decider model (few-shot,
     no-think) answering ALL named questions at once. Returns the same
     answer shape the old systemone lane produced — {name: {score,
     confidence}} with score = criteria index — so every call site stays
-    untouched. Transport errors raise; call sites own their fallbacks."""
+    untouched. Any chat brain can play sys-1 through this door (owner
+    12-11: qwen4 too, no training) — pass model= to pin one. Transport
+    errors raise; call sites own their fallbacks."""
     qlines = []
     for name, q in questions.items():
         crit = q.get("criteria")
@@ -127,7 +129,7 @@ def decide_json(state: str, questions: dict,
     last_err = None
     for attempt in range(2):  # one honest retry on transport failure
         try:
-            raw = _chat(MODEL_SYS1, [
+            raw = _chat(model or MODEL_SYS1, [
                 {"role": "system", "content": DECIDER_SYSTEM},
                 {"role": "user", "content": user}], timeout=timeout
             ).get("choices", [{}])[0].get("message", {}).get("content") or ""

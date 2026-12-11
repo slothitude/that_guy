@@ -82,6 +82,7 @@ _counters = {"requests": 0, "shipped": 0, "escalated": 0, "errors": 0}
 def defaults() -> dict:
     return {
         "brains": list(router.BRAINS),          # [chat lane, coding lane]
+        "decider_model": router.MODEL_SYS1,     # sys-1 brain: any chat brain can play it
         "lane_min_conf": router.LANE_MIN_CONF,
         "post_min_conf": router.POST_MIN_CONF,
         "route_passes": router.ROUTE_PASSES,
@@ -113,6 +114,7 @@ def apply_settings(st: dict) -> None:
     """Push settings into the router's live knobs (module globals the
     router functions read at call time)."""
     router.BRAINS[:] = list(st["brains"])
+    router.MODEL_SYS1 = st.get("decider_model", router.MODEL_SYS1)
     router.LANE_MIN_CONF = float(st["lane_min_conf"])
     router.POST_MIN_CONF = float(st["post_min_conf"])
     router.ROUTE_PASSES = max(1, int(st["route_passes"]))
@@ -141,6 +143,10 @@ def valid_update(update: dict) -> tuple[dict, str | None]:
                     or not all(isinstance(x, str) and x for x in v)):
                 return {}, "brains must be [chat_brain, coding_brain] (2 strings)"
             merged[k] = list(v)
+        elif k == "decider_model":
+            if not isinstance(v, str) or v not in merged.get("brains", []):
+                return {}, f"decider_model must be one of the brains: {merged.get('brains')}"
+            merged[k] = v
         elif k == "routing":
             if not isinstance(v, bool):
                 return {}, "routing must be true/false"
@@ -222,7 +228,10 @@ def systemone_shim(payload: dict) -> dict:
     state = str(payload.get("state") or "")
     questions = payload.get("questions") or {}
     t0 = time.time()
-    raw_answers = router.decide_json(state, questions)
+    raw_answers = router.decide_json(
+        state, questions,
+        model=payload.get("model") if payload.get("model") in router.BRAINS
+        else None)  # the asker may pin the sys-1 brain (owner 12-11: qwen4 too)
     latency = int((time.time() - t0) * 1000)
     answers = {}
     for name, q in questions.items():

@@ -83,8 +83,21 @@ def systemone(state: str, questions: dict, model: str = MODEL_SYS1,
     return decide_json(state, questions)
 
 
+def _soul() -> str:
+    """THE LORE — SOUL.md next to this file, injected into every decision.
+    The sheriff judges iaw the Lore; memory (ledger) and soul are
+    crosslinked through this block. Absent file -> honest empty."""
+    try:
+        return ("\nTHE LORE (binding — judge iaw the Lore):\n" + open(
+            os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "SOUL.md"), encoding="utf-8").read()[:1200] + "\n")
+    except Exception:
+        return ""
+
+
 DECIDER_SYSTEM = (
-    "You are D1, a decision core. You get a STATE and named QUESTIONS, each "
+    "You are D1, the AI Sheriff's decision core (read THE LORE below and "
+    "judge iaw it). You get a STATE and named QUESTIONS, each "
     "with allowed criteria. Judge strictly from the state alone. Reply with "
     'ONLY JSON, nothing else:\n'
     '{"decisions": {"<name>": {"pick": "<one criterion label>", '
@@ -94,7 +107,7 @@ DECIDER_SYSTEM = (
     "EXAMPLE\nQUESTIONS:\nship: is the build ready to ship? criteria: "
     "[hold, ship]\nSTATE: tests 4/4 green, changelog written, artefacts "
     'uploaded.\nOUTPUT: {"decisions": {"ship": {"pick": "ship", '
-    '"confidence": 0.9}}}'
+    '"confidence": 0.9}}}' + _soul() + "\n"
 )
 
 

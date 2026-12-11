@@ -1,0 +1,8 @@
+# that-guy-dsh-plugin bundle patch: ONE insert of the plugin row over the
+# profile root. Row config (baseUrl/model/escalate/minConf/passes) lands in
+# the user's profile cordis.patch.yml under id: that-guy — a patch replaces
+# the whole config, so overrides restate every field they keep.
+- insert:
+    - id: that-guy
+      name: that-guy-dsh-plugin
+      config: {}

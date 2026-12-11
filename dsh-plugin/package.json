@@ -1,0 +1,25 @@
+{
+  "name": "that-guy-dsh-plugin",
+  "version": "0.1.0",
+  "description": "That Guy - the guy that tells you what to do - as a DSH plugin: exposes the system-1 d1 next-action decision core (llama-swap /v1/systemone typed choices, native-probability confidence) as an agent tool.",
+  "type": "module",
+  "main": "./lib/index.js",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "that-guy",
+    "d1",
+    "systemone"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.18.5"
+  }
+}

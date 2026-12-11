@@ -1,6 +1,6 @@
 # That Guy
 
-That Guy is the guy that tells you what to do.
+**That Guy is the guy that tells you what to do.**
 
 You bring the goal. He decides the single next most important thing, tells you,
 and waits. You do it (or you don't), you tell him, and he hands you the next one.
@@ -12,7 +12,7 @@ Over and over until the goal is done — or you're blocked and he says so.
 
 He tells you one action. Then:
 
-    python that_guy.py            # next action (run bare to resume, loops interactively)
+    python that_guy.py            # next action (bare run resumes, loops interactively)
     python that_guy.py done       # you did it (or: done 3 for an older one)
     python that_guy.py skip       # you didn't
     python that_guy.py add "book the venue"   # feed his queue
@@ -24,13 +24,33 @@ between runs. Starting a new goal archives the old one (`--new` forces it).
 
 ## The brains
 
-The decision backend is pluggable:
+That Guy decides with the system-1 d1 models — Kahneman's fast path: no essays,
+just decisions with confidence. The recipe is two stages on the LAN llama-swap:
 
-- `llm` — any OpenAI-compatible endpoint. Default: the LAN llama-swap (qwen4).
-  Point elsewhere with `THAT_GUY_LLM_URL` / `THAT_GUY_LLM_MODEL` /
-  `THAT_GUY_LLM_KEY`.
-- `rules` — deterministic priority engine. No network, no excuses.
-- `auto` (default) — LLM when it answers, rules when it doesn't.
+1. **Compose** — `d1-2B` drafts the ONE next action + a short why as strict
+   JSON (`/v1/chat/completions`). Decide; do not discuss.
+2. **Gate** — typed choice questions on `/v1/systemone` (the closed-enum law),
+   so the confidence is the decision model's own probability, not a number it
+   types about itself: *is this the right next action?* (P(yes) = confidence)
+   and *is the goal continue/done/blocked?*
+
+Under his confidence floor (`THAT_GUY_D1_MIN_CONF`, default 0.6) he re-drafts
+and re-gates (`THAT_GUY_D1_PASSES`, default 2 — a small ensemble), then
+escalates once to the other d1 model. Still unsure? He surfaces **blocked**
+and shows you the tentative action — he doesn't guess quietly.
+
+Backends:
+
+- `d1` (the default) — the recipe above on `d1-2B`, escalating to `d1-omni`.
+- `d1_omni` — same recipe pinned to `d1-omni` (escalates back to `d1-2B`).
+- `rules` — deterministic priority engine. No network, no excuses. The ONLY
+  fallback: server down → auto drops to rules and says so.
+- `llm` — any OpenAI-compatible chat endpoint (default qwen4). For when you
+  want him wordier. Not in the default chain.
+- `auto` (default) — d1 when the server answers, rules when it doesn't.
+
+Point elsewhere with `THAT_GUY_LLM_URL`, `THAT_GUY_D1_MODEL`,
+`THAT_GUY_D1_ESCALATE`, `THAT_GUY_LLM_KEY`.
 
 Drop a `backends/whatever.py` defining `decide(ctx) -> dict` and it shows up:
 
@@ -38,7 +58,19 @@ Drop a `backends/whatever.py` defining `decide(ctx) -> dict` and it shows up:
 
 A decision is just:
 
-    {"action": "...", "why": "...", "done": false, "blocked": false}
+    {"action": "...", "why": "...", "confidence": 0.0-1.0,
+     "done": false, "blocked": false}
 
-That's it. He's small on purpose. The point isn't the tool — it's that somebody
-always tells you the next thing, so you never stand there deciding what to decide.
+## Lineage
+
+One That Guy. Merged 2026-12-11 from two half-guys: the Python goal loop
+(that_guy) and a Node dsh-session watcher (that-guy) whose good parts live on
+here — the multi-pass d1 ensemble, the closed-enum gating, the foreman
+framing. Its GUI-prod lane (typing into the live dsh window) was not ported:
+the house doesn't drive apps through the Windows GUI.
+
+## Philosophy
+
+System-2 builds the cathedral. System-1 keeps the builders building.
+That Guy doesn't do the work — he tells you what to do, so you never stand
+there deciding what to decide.

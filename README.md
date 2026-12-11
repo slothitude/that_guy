@@ -181,3 +181,26 @@ through the Windows GUI.
 System-2 builds the cathedral. System-1 keeps the builders building.
 That Guy doesn't do the work — he tells you what to do and which brain
 should do it, so you never stand there deciding what to decide.
+
+## The watchdog — the prod loop (Ralph Wiggum technique)
+
+`watchdog.py` is stupid persistence, house-grade: THAT GUY decides THE next
+action, a worker gets prodded with it, d1 gates the worker's output
+(progressed/stalled, done), stalled prods get nudged, then it re-decides.
+No clever planning beyond one action at a time — the loop IS the
+intelligence. It writes the same `state.json` trail as the CLI: the
+watchdog and the CLI are one foreman's two hands.
+
+    python watchdog.py "ship the demo by friday"        # start
+    python watchdog.py                                  # resume
+        --rounds 8 --nudges 2 --backend auto
+
+The worker is `THAT_GUY_WORKER_CMD` — a template with `{action}`:
+
+    THAT_GUY_WORKER_CMD='dsh headless --patch ~/.dsh/local-qwen4.patch.yml "{action}"' \
+        python watchdog.py "fix the flaky test"
+
+Unset, YOU are the worker: it prints the action and waits. The gate is d1
+over the worker's output; the gate lane down -> progress assumed, honestly
+noted — a router outage never wedges the loop. Rounds cap -> BLOCKED, with
+the full honest trail left in state.json.

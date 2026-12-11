@@ -295,7 +295,15 @@ def handle_chat(payload: dict, emit=None) -> dict:
     max_tokens = int(payload.get("max_tokens") or 0) or budget[brain]
     emit({"stage": "brain_call", "brain": brain, "max_tokens": max_tokens})
 
-    # FANOUT (owner 12-11): heavy-depth asks fire parallel attempts on the
+    reply = upstream_chat(brain, messages, max_tokens, payload=payload)
+    content = content_of(reply)
+    if not content.strip():
+        # a thinking model can burn the whole cap on reasoning and ship
+        # empty content (seen live 12-11) — one retry at double budget
+        emit({"stage": "retry", "brain": brain, "why": "empty content",
+              "max_tokens": max_tokens * 2})
+        reply = upstream_chat(brain, messages, max_tokens * 2, payload=payload)
+        content = content_of(reply)
     # routed brain; each is post-verified and the best-verified answer
     # ships. Light/standard = single attempt as before.
     with _lock:
@@ -331,8 +339,7 @@ def handle_chat(payload: dict, emit=None) -> dict:
             reply, content, pv = best
             trace["fanout"] = {"attempts": n, "verified": verified_n}
     else:
-        reply = upstream_chat(brain, messages, max_tokens, payload=payload)
-        content = content_of(reply)
+        # reply/content already fetched above (with the empty-retry guard)
         emit({"stage": "brain_reply", "brain": brain, "chars": len(content)})
 
     if pv is None:
@@ -379,6 +386,18 @@ def handle_chat(payload: dict, emit=None) -> dict:
     emit({"stage": "ship", "brain": shipped_brain,
           "ship": trace["post_verify"].get("ship"),
           "confidence": trace["post_verify"].get("confidence")})
+    if not content.strip():
+        # everything verified empty — ship an honest system note, never a
+        # silent nothing (agent clients surface it; humans see the trace)
+        trace["empty_shipped"] = True
+        content = ("[that-guy] the routed brain returned no content within its "
+                   f"token budget (thinking exhausted it). Raise max_tokens or "
+                   f"lower the depth. Verdicts: "
+                   f"{json.dumps(trace.get('post_verify'))[:220]}")
+        reply["choices"] = [{"index": 0,
+                             "message": {"role": "assistant", "content": content},
+                             "finish_reason": "stop"}]
+        log("shipped honest no-content notice")
     log(f"ship brain={shipped_brain} ship={trace['post_verify'].get('ship')} "
         f"conf={trace['post_verify'].get('confidence')} {time.time()-t0:.1f}s")
 

@@ -296,13 +296,18 @@ def handle_chat(payload: dict, emit=None) -> dict:
     emit({"stage": "brain_call", "brain": brain, "max_tokens": max_tokens})
 
     reply = upstream_chat(brain, messages, max_tokens, payload=payload)
+    msg0 = (reply.get("choices") or [{}])[0].get("message") or {}
+    tool_turn = bool(msg0.get("tool_calls"))   # agent clients live on these
     content = content_of(reply)
-    if not content.strip():
+    if not content.strip() and not tool_turn:
         # a thinking model can burn the whole cap on reasoning and ship
-        # empty content (seen live 12-11) — one retry at double budget
+        # empty content (seen live 12-11) — one retry at double budget.
+        # A tool_call turn is NOT empty: it is the consumer's fuel.
         emit({"stage": "retry", "brain": brain, "why": "empty content",
               "max_tokens": max_tokens * 2})
         reply = upstream_chat(brain, messages, max_tokens * 2, payload=payload)
+        msg0 = (reply.get("choices") or [{}])[0].get("message") or {}
+        tool_turn = bool(msg0.get("tool_calls"))
         content = content_of(reply)
     # routed brain; each is post-verified and the best-verified answer
     # ships. Light/standard = single attempt as before.
@@ -342,7 +347,13 @@ def handle_chat(payload: dict, emit=None) -> dict:
         # reply/content already fetched above (with the empty-retry guard)
         emit({"stage": "brain_reply", "brain": brain, "chars": len(content)})
 
-    if pv is None:
+    if tool_turn:
+        # the brain answered with tool_calls — that is the consumer's fuel,
+        # not prose to judge. Pass through unverified.
+        pv = {"ship": True, "confidence": None, "escalate_to": None}
+        trace["post_verify"] = {"skipped": "tool_call turn — consumer owns it"}
+        emit({"stage": "post_verify", "skipped": "tool_call turn"})
+    elif pv is None:
         os.environ["THAT_GUY_CURRENT_BRAIN"] = brain
         emit({"stage": "post_verify", "pass": 1, "brain": brain})
         pv = router.post_verify(ask, content)
@@ -350,7 +361,9 @@ def handle_chat(payload: dict, emit=None) -> dict:
               "confidence": pv.get("confidence"),
               "on_ask": (pv.get("on_ask") or {}).get("level"),
               "complete": (pv.get("complete") or {}).get("level")})
-    trace["post_verify"] = {k: pv.get(k) for k in ("ship", "confidence", "escalate_to")}
+    if not tool_turn:
+        trace["post_verify"] = {k: pv.get(k)
+                                for k in ("ship", "confidence", "escalate_to")}
     shipped_brain = brain
     if not pv.get("ship") and pv.get("escalate_to"):
         esc = pv["escalate_to"]
@@ -386,7 +399,7 @@ def handle_chat(payload: dict, emit=None) -> dict:
     emit({"stage": "ship", "brain": shipped_brain,
           "ship": trace["post_verify"].get("ship"),
           "confidence": trace["post_verify"].get("confidence")})
-    if not content.strip():
+    if not content.strip() and not tool_turn:
         # everything verified empty — ship an honest system note, never a
         # silent nothing (agent clients surface it; humans see the trace)
         trace["empty_shipped"] = True
@@ -456,8 +469,16 @@ class Handler(BaseHTTPRequestHandler):
         delta = {"role": "assistant", "content": msg.get("content") or ""}
         if msg.get("reasoning_content"):
             delta["reasoning_content"] = msg["reasoning_content"]
+        if msg.get("tool_calls"):
+            # agent turns live on tool_calls — a delta without them reads
+            # as an empty reply to the consumer (seen live 12-11)
+            delta["tool_calls"] = msg["tool_calls"]
+        if msg.get("tool_calls") and not (msg.get("content") or "").strip():
+            delta.pop("content", None)
         self.wfile.write(self._sse_frame({**base, "choices": [
-            {"index": 0, "delta": delta, "finish_reason": None}]}))
+            {"index": 0, "delta": delta,
+             "finish_reason": None if msg.get("tool_calls")
+             else ch.get("finish_reason") or "stop"}]}))
         self.wfile.write(self._sse_frame({**base, "choices": [
             {"index": 0, "delta": {},
              "finish_reason": ch.get("finish_reason") or "stop"}]}))

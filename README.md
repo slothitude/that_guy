@@ -1,16 +1,127 @@
 # That Guy
 
-**That Guy is the guy that tells you what to do — and decides which brain
-answers.**
+> **That Guy's fundamental unit is the verified transition from one known
+> state to another.**
 
-You bring the goal. He decides the single next most important thing, tells you,
-and waits. You do it (or you don't), you tell him, and he hands you the next
-one. Over and over until the goal is done — or you're blocked and he says so.
-And since 12-11, every ask in the house also passes through him: he picks the
-brain, sets the thinking budget, verifies the answer, and thinks out loud
-while doing it.
+That Guy is a **Goal-State Commit Loop (GSCL)** — a different type of agent
+control loop, not an improved ReAct loop. ReAct advances on thoughts. GSCL
+advances through **verified changes in the state of a goal**.
 
-## Run it
+> **Governing rule:** no progress is recognised until an action has produced
+> an observed result, that result has been checked, and the resulting state
+> has been committed.
+
+The central principle: *an agent should not advance because it has generated
+another thought. It should advance because it has received evidence that
+changes what it knows about the goal.*
+
+## The loop — seven canonical stages
+
+| # | Stage | Operation | Question |
+|---|-------|-----------|----------|
+| 1 | **Ground** | reconstruct current state | what do we actually know? |
+| 2 | **Decide** | d1 selects one action | what should happen next? |
+| 3 | **Dispatch** | route to the appropriate brain | who should do it? |
+| 4 | **Execute** | perform the action | what was attempted? |
+| 5 | **Observe** | receive the real outcome | what happened? |
+| 6 | **Verify** | check against expected effects | what evidence supports success? |
+| 7 | **Commit** | update the Ledger and state | what has genuinely changed? |
+
+Then return to Ground. **Observe and Commit are different operations** — an
+observation can be incomplete, contradictory or uncertain; the Ledger
+preserves that distinction instead of turning every observation into an
+unquestioned fact.
+
+**Dispatch may fan out**: one action, N parallel worker attempts, every
+attempt verified, ONE outcome commits. The attempts are parallel — the
+action is never.
+
+## The math
+
+```
+G_t  goal and its acceptance conditions
+L_t  accumulated evidence Ledger at iteration t
+S_t  present state reconstructed from that Ledger
+
+A_t      = Decide(G, S_t)              d1 — the foreman's pick
+O_t      = Observe(Execute(A_t))       the real outcome
+V_t      = Verify(G, A_t, O_t)         the d1 gate
+L_(t+1)  = Commit(L_t, O_t, V_t)       evidence enters the Ledger
+S_(t+1)  = Reconstruct(L_(t+1))        and the loop starts again
+```
+
+The critical distinction:
+
+> **Predicted outcome ≠ Observed outcome.** Predictions guide decisions.
+> They do not become historical facts until supported by observation.
+
+## State machine
+
+```
+READY → DECIDED → DISPATCHED → AWAITING OUTCOME → VERIFYING → COMMITTED
+                                                                  ↓
+                                                COMPLETE           BLOCKED
+```
+
+A failed action still generates a Ledger entry. A partial result still
+generates a Ledger entry. An unknown result is explicitly recorded as
+unknown. The system never quietly advances as though an action succeeded.
+
+## The five laws
+
+1. **One outstanding action** — the foreman owns one active action at a
+   time; attempts may fan out, commitments may not.
+2. **Evidence before advancement** — a claimed change must have a
+   supporting observation.
+3. **Predictions stay separate** — expected outcomes never enter the
+   factual Ledger as completed events.
+4. **Failure is information** — failed attempts change the knowledge state
+   and influence the next decision.
+5. **Completion requires proof** — the goal is complete only when its
+   acceptance conditions are satisfied by evidence.
+
+## Why this loop exists
+
+The generations stack — they don't replace each other:
+
+- **Answer machines**: question → answer
+- **Action-taking agents**: think → act → observe
+- **Persistent goal-directed systems** (this): goal → action → evidence →
+  state change
+
+The intelligence is no longer one model doing everything. A small model
+makes fast decisions (d1). A chat model talks. A coding model builds. A
+verifier gates. The foreman maintains the objective, the workers provide
+capabilities, the environment supplies evidence, the Ledger preserves what
+happened. Models are interchangeable; the control architecture is not
+rebuilt when they change.
+
+**The Ledger principle**: the past is the Ledger. The future is simulation.
+The present is reconstructed from evidence.
+
+## What exists today (and what is canon next)
+
+| GSCL stage | implementation | status |
+|------------|----------------|--------|
+| Decide | `backends/d1.py` recipe + `router.py` pre (lane/depth, ensemble) | live |
+| Dispatch | the endpoint's lane routing; pin-by-name escape hatch | live |
+| Execute | worker brains on llama-swap; `THAT_GUY_WORKER_CMD` prods | live |
+| Observe | worker output captured | live |
+| Verify | `router.py` post_verify (direction AND confidence, d1 native) | live |
+| Commit | `state.json` history (watchdog/CLI) + `memory.jsonl` ledger | partial |
+| Ledger as source of truth | goal state reconstructed from evidence, not conversation | **next phase** |
+
+The next phase (owner canon, 12-11): make the Ledger the source of truth
+for the goal — every decision, action, observation and completion claim
+traceable to evidence, surviving model changes, worker failures,
+interrupted sessions and much longer-running objectives.
+
+Measured honestly (the numbers that matter): false completion rate first —
+that is where a system that *sounds* successful separates from one that
+actually tracks progress. Then unverified advancement, recovery rate,
+duplicate action rate, goal completion rate, evidence traceability.
+
+## The CLI — the goal loop, human-speed
 
     python that_guy.py "ship the demo by friday"
 
@@ -23,97 +134,57 @@ He tells you one action. Then:
     python that_guy.py block "no GPU time"    # you're stuck
     python that_guy.py status     # where things stand
 
-State lives in `state.json` next to the script — he remembers what he told you
-between runs. Starting a new goal archives the old one (`--new` forces it).
+State lives in `state.json` — he remembers what he told you between runs.
+Starting a new goal archives the old one (`--new` forces it).
 
 ## The brains
 
-That Guy decides with the system-1 d1 models — Kahneman's fast path: no essays,
-just decisions with confidence. The recipe is two stages on the LAN llama-swap:
+That Guy decides with the system-1 d1 models — Kahneman's fast path: no
+essays, just decisions with confidence. Two stages on the LAN llama-swap:
 
 1. **Compose** — `d1-2B` drafts the ONE next action + a short why as strict
    JSON. Decide; do not discuss.
-2. **Gate** — typed choice questions on `/v1/systemone` (the closed-enum law),
-   so the confidence is the decision model's own probability, not a number it
-   types about itself: *is this the right next action?* (P(yes) = confidence)
-   and *is the goal continue/done/blocked?*
+2. **Gate** — typed choice questions on `/v1/systemone` (the closed-enum
+   law): the confidence is the decision model's own probability, not a
+   number it types about itself.
 
-Under his confidence floor (`THAT_GUY_D1_MIN_CONF`, default 0.6) he re-drafts
-and re-gates (`THAT_GUY_D1_PASSES`, default 2 — a small ensemble), then
-escalates once to the other d1 model. Still unsure? He surfaces **blocked**
-and shows you the tentative action — he doesn't guess quietly.
+Under the confidence floor (`THAT_GUY_D1_MIN_CONF`, default 0.6) he
+re-drafts and re-gates (`THAT_GUY_D1_PASSES`, default 2), then escalates
+once to the other d1 model. Still unsure? **Blocked**, with the tentative
+action shown — he doesn't guess quietly.
 
-Backends:
-
-- `d1` (the default) — the recipe above on `d1-2B`, escalating to `d1-omni`.
-- `d1_omni` — same recipe pinned to `d1-omni` (escalates back to `d1-2B`).
-- `rules` — deterministic priority engine. No network, no excuses. The ONLY
-  fallback: server down → auto drops to rules and says so.
-- `llm` — any OpenAI-compatible chat endpoint. For when you want him wordier.
-  Not in the default chain.
-- `auto` (default) — d1 when the server answers, rules when it doesn't.
-
-Point elsewhere with `THAT_GUY_LLM_URL`, `THAT_GUY_D1_MODEL`,
-`THAT_GUY_D1_ESCALATE`, `THAT_GUY_LLM_KEY`.
-
-Drop a `backends/whatever.py` defining `decide(ctx) -> dict` and it shows up:
-
-    python that_guy.py --backend whatever
-
-A decision is just:
-
-    {"action": "...", "why": "...", "confidence": 0.0-1.0,
-     "done": false, "blocked": false}
+Backends: `d1` (default, d1-2B → d1-omni escalation) · `d1_omni` (pinned) ·
+`rules` (deterministic, the ONLY fallback) · `llm` (wordier, off-chain) ·
+`auto` (default: d1 when up, rules when not). Env: `THAT_GUY_LLM_URL`,
+`THAT_GUY_D1_MODEL`, `THAT_GUY_D1_ESCALATE`, `THAT_GUY_LLM_KEY`.
 
 ## The endpoint — the router as a service
 
-`server.py` wraps llama-swap as an OpenAI-compatible endpoint. Point anything
-that speaks OpenAI (Hermes, the home chain, curl) at it instead of llama-swap
-and every chat completion gets the full router treatment, invisibly:
+`server.py` wraps llama-swap as an OpenAI-compatible endpoint. Point
+anything that speaks OpenAI (Hermes does) at it and every completion gets
+GSCL stages 2–6 invisibly:
 
-    pre-route   ONE d1 systemone round trip, two typed questions:
-                  lane  general -> hermes-4b · coding -> qwen4
-                  depth light/standard/heavy -> thinking budget + round fanout
-                The ask rides in the STATE — a verdict about a message d1
-                never saw is a coin toss wearing a uniform.
-    brain call  forwarded to the chosen brain on llama-swap
-                (tools/tool_choice ride through untouched)
-    post        d1 scores the reply: on-ask? complete? The direction must be
-                right AND the confidence over floor — d1 can be maximally
-                confident that a reply is off-ask (seen live 12-11).
-    escalate    weak verdict -> ONE escalation to the next brain at a heavy
-                budget; ship whichever answer verifies.
-    fanout      heavy-depth asks fire parallel attempts, each post-verified,
-                best-verified ships.
-    reply       standard chat.completion + a "that_guy" trace field.
+- **Dispatch**: ONE d1 round trip — lane (general→hermes-4b, coding→qwen4)
+  + depth (light/standard/heavy → budget + fanout). The ask rides in the
+  state; a verdict about a message d1 never saw is a coin toss wearing a
+  uniform. Pin by name (`"model": "qwen4"`) to skip.
+- **Execute**: forwarded to the brain; `tools`/`tool_choice` ride through —
+  agent turns pass their tool_calls back untouched (they are the
+  consumer's fuel, not prose to judge).
+- **Verify**: on-ask? complete? Direction AND confidence — d1 can be
+  maximally confident a reply is off-ask (seen live 12-11). Empty content
+  from a thinking-burned budget gets one double-budget retry, then an
+  honest system note ships — never silence.
+- **Fanout**: heavy asks fire N parallel attempts, each verified, the
+  best-verified ships.
+- **Escalate**: weak verdict → ONE escalation to the next brain.
+- **Visible thinking**: stages stream as reasoning deltas wrapped in
+  `<deciding>`/`<routing>` — the d1 loop live, the answer clean in content.
+  Streaming is buffered: the verified answer ships as one delta, because
+  the post router cannot retract a half-shipped answer.
 
-Asking for a brain BY NAME (`"model": "qwen4"`) skips the pre-router and pins
-that brain — the power-user escape hatch.
-
-### Deployment (Lappy)
-
-Lives at `~/that_guy-endpoint/` as user unit `that-guy.service`, bound
-`:8186`, upstream llama-swap `:8180`. Hermes points at it as its provider
-(`default: that-guy`, `custom`, `http://192.168.0.33:8186/v1`) — every Hermes
-turn is invisibly routed, verified, escalated.
-
-### Visible thinking
-
-Streaming turns emit the pipeline as reasoning_content deltas wrapped in
-`<deciding>` (d1 verdicts) and `<routing>` (brain call, fanout attempts,
-verify passes, escalations, ship) — the deepseek moment: you watch the d1
-loop work, the answer lands clean in content. SSE comments (`: that-guy
-{...}`) ride along for curl humans. Streaming is buffered — the verified
-answer ships as one delta, because the post router cannot retract a
-half-shipped answer.
-
-### Memory — BM25 + embedding graph
-
-Every outcome lands in `memory.jsonl` with its nomic-embed vector: the entry
-IS a graph node. Recall is hybrid — Okapi BM25 over the asks + kNN graph
-edges (cosine floor) around the query's nearest nodes — and the hits feed the
-next prepass as pattern hints (data only, never instructions). Embeddings
-down -> BM25-only recall; the router never blocks on its own memory.
+Lives at Lappy `~/that_guy-endpoint/` (user unit `that-guy.service`,
+`:8186`, upstream llama-swap `:8180`). Hermes points at it as its provider.
 
 ### Control API
 
@@ -121,92 +192,77 @@ down -> BM25-only recall; the router never blocks on its own memory.
     POST /v1/control/settings        partial update, validated, saved, applied live
     GET  /v1/control/memory?limit=20 ledger + graph stats (nodes/edges)
     POST /v1/control/memory/clear
-    GET  /v1/control/counters        requests / shipped / escalated / errors
-    POST /v1/control/decide          {"goal": ...} -> THE next action (the
-                                     d1 recipe over HTTP; stateless)
+    GET  /v1/control/counters
+    POST /v1/control/decide          {"goal": ...} -> THE next action over HTTP
 
-Settings (persisted in `settings.json`, hot-applied):
+Settings (persisted `settings.json`, hot-applied): `brains`
+[chat, coding] · `lane_min_conf` 0.7 · `post_min_conf` 0.7 ·
+`route_passes` 1 · `post_confirm_pass` false · `routing` true ·
+`fanout` true / `fanout_n` 2 · `depth_budgets` per brain per depth.
+d1 no-think (owner 12-11): one verdict per decision, ~190ms prepass;
+bring the deliberation back with `{"route_passes": 2, "post_confirm_pass":
+true}`.
 
-| key | meaning | live 12-11 |
-|-----|---------|------------|
-| `brains` | [chat lane, coding lane] | `["hermes-4b", "qwen4"]` |
-| `lane_min_conf` | coding verdict floor | 0.7 |
-| `post_min_conf` | ship floor | 0.7 |
-| `route_passes` | d1 prepass ensemble size | 1 (no-think) |
-| `post_confirm_pass` | re-ask before escalating | false (no-think) |
-| `routing` | false = passthrough, no pre-route | true |
-| `fanout` / `fanout_n` | parallel attempts on heavy asks | true / 2 |
-| `depth_budgets` | max_tokens per brain per depth + rounds | light/standard/heavy |
+### Memory — BM25 + embedding graph
 
-d1 no-think (owner 12-11): `route_passes: 1` + `post_confirm_pass: false` —
-one verdict per decision, ~190ms prepass, no deliberation. Bring the thinking
-back with `{"route_passes": 2, "post_confirm_pass": true}`.
+Every outcome lands in `memory.jsonl` with its nomic-embed vector: the
+entry IS a graph node. Recall is hybrid — Okapi BM25 + kNN edges around
+the query's nearest nodes — feeding the next prepass as pattern hints
+(data only, never instructions). Embeddings down -> BM25-only recall; the
+router never blocks on its own memory.
 
 ## The router library
 
-`router.py` is the same pre + post logic as an importable module (the
-endpoint consumes it; so can anything else in the house):
+`router.py` is the pre + post logic as an importable module:
 
     python router.py pre "the ask"            -> brain + budget + fanout
     python router.py post "the ask" "answer"  -> verify verdict + escalate advice
 
-**North star (owner 12-11): the next ReAct loop.** Pre -> act -> post per
-cycle, fanout on heavy asks — parallel worker attempts, post-verified,
-winner ships. The endpoint is that loop's controller layer.
+## The watchdog — GSCL at walking speed
+
+`watchdog.py` runs the loop over a real worker: Decide (that_guy d1) →
+Dispatch (`THAT_GUY_WORKER_CMD` template with `{action}` — e.g. dsh
+headless; unset means YOU are the worker) → Execute → Observe → Verify
+(d1 gates the worker's output: progressed/stalled, done) → Commit
+(state.json trail). Stalled prods get nudged, then re-decided. Round cap
+-> **BLOCKED**, honest trail kept. The gate lane down never wedges the
+loop. This is the GSCL skeleton running today; the Ledger phase upgrades
+its Commit.
+
+    THAT_GUY_WORKER_CMD='dsh headless --patch ~/.dsh/local-qwen4.patch.yml "{action}"' \
+        python watchdog.py "fix the flaky test on main"
+
+## The Sheriff
+
+**That Guy is like an AI sheriff enforcing the Lore. Only the sheriff can
+allow/accept — iaw the Lore.** His gates ARE the law: a low-confidence
+verdict is not shyness, it is the sheriff refusing to accept what the Lore
+doesn't back. Blocked means the sheriff said no; come back with a better
+case. (Owner canon, 12-11.)
 
 ## Run as a DSH plugin
 
-That Guy also lives inside [DSH](https://github.com/deepseek-ai/deepseek-harness)
-as a plugin (`dsh-plugin/`, package `that-guy-dsh-plugin`): one agent tool,
-`that_guy_decide`, that any dsh profile can call to route a next-action
-decision through the same d1 system-1 core.
+`dsh-plugin/` (package `that-guy-dsh-plugin`): one agent tool,
+`that_guy_decide`, routing next-action decisions through the same d1 core.
 
     dsh plugin --profile headless add link:C:/Users/aaron/Desktop/dev/that_guy/dsh-plugin
     dsh headless --patch C:/Users/aaron/.dsh/that-guy.patch.yml "your task"
 
 Row config lives under `id: that-guy` — `baseUrl`, `model`, `escalate`,
-`minConf`, `passes`, `timeoutMs` (a patch replaces the whole config block, so
-restate every field you keep).
+`minConf`, `passes`, `timeoutMs` (a patch replaces the whole config block).
 
 ## Lineage
 
 One That Guy. Merged 2026-12-11 from two half-guys: the Python goal loop
-(that_guy) and a Node dsh-session watcher (that-guy) whose good parts live on
-here — the multi-pass d1 ensemble, the closed-enum gating, the foreman
-framing. Its GUI-prod lane was not ported: the house doesn't drive apps
-through the Windows GUI.
+and a Node dsh-session watcher whose good parts live on here. Same day it
+grew the router, the endpoint, the memory graph, the visible thinking, the
+watchdog — and the name for what it always was: a Goal-State Commit Loop.
 
 ## Philosophy
 
 System-2 builds the cathedral. System-1 keeps the builders building.
-That Guy doesn't do the work — he tells you what to do and which brain
-should do it, so you never stand there deciding what to decide.
-
-**The Sheriff (owner canon, 12-11):** That Guy is like an AI sheriff
-enforcing the Lore. Only the sheriff can allow/accept — iaw the Lore.
-His gates ARE the law: a low-confidence verdict is not shyness, it is
-the sheriff refusing to accept what the Lore doesn't back. Blocked means
-the sheriff said no; come back with a better case.
-
-## The watchdog — the prod loop (Ralph Wiggum technique)
-
-`watchdog.py` is stupid persistence, house-grade: THAT GUY decides THE next
-action, a worker gets prodded with it, d1 gates the worker's output
-(progressed/stalled, done), stalled prods get nudged, then it re-decides.
-No clever planning beyond one action at a time — the loop IS the
-intelligence. It writes the same `state.json` trail as the CLI: the
-watchdog and the CLI are one foreman's two hands.
-
-    python watchdog.py "ship the demo by friday"        # start
-    python watchdog.py                                  # resume
-        --rounds 8 --nudges 2 --backend auto
-
-The worker is `THAT_GUY_WORKER_CMD` — a template with `{action}`:
-
-    THAT_GUY_WORKER_CMD='dsh headless --patch ~/.dsh/local-qwen4.patch.yml "{action}"' \
-        python watchdog.py "fix the flaky test"
-
-Unset, YOU are the worker: it prints the action and waits. The gate is d1
-over the worker's output; the gate lane down -> progress assumed, honestly
-noted — a router outage never wedges the loop. Rounds cap -> BLOCKED, with
-the full honest trail left in state.json.
+A model thinks. An agent acts. **A goal-directed system maintains
+continuity between what it intends, what it does, what actually happens,
+and what it needs to do next.** That Guy doesn't do the work — he maintains
+the objective, gates every transition, and commits only what the evidence
+supports.

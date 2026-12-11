@@ -158,7 +158,10 @@ def one_decision(st: dict, backend_name: str) -> dict:
                           "why": d["why"], "source": source, "outcome": TOLD,
                           "confidence": d.get("confidence"), "at": now()})
     if d["done"]:
-        st["status"] = "done"
+        # M7.1 (GSCL v2): the model's done is a COMPLETE_CANDIDATE, never a
+        # commit. Only the acceptance gate commits GoalCompleted — at CLI
+        # speed that gate is the owner; in the endpoint it is evidence.
+        st["status"] = "complete-candidate"
     elif d["blocked"]:
         st["status"] = "blocked"
     save_state(st)
@@ -185,8 +188,35 @@ def verdict(st: dict) -> None:
 
 
 def run_loop(st: dict, backend_name: str, once: bool) -> None:
-    while st["status"] == "active":
+    while st["status"] in ("active", "complete-candidate"):
         d = one_decision(st, backend_name)
+        if st["status"] == "complete-candidate":
+            # M7.1 (GSCL v2): COMPLETE_CANDIDATE — the acceptance gate is
+            # the owner at CLI speed. Commit only on explicit confirmation.
+            say("COMPLETE_CANDIDATE: that_guy believes the goal is met, "
+                "but belief is not evidence. Commit it?")
+            try:
+                ans = input("  [Enter]=commit COMPLETE  s=keep working: "
+                            ).strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                st["status"] = "active"
+                mutter("Candidate left open — the goal stays active. "
+                       "Come back:  python that_guy.py")
+                save_state(st)
+                return
+            if ans in ("", "d", "done", "y"):
+                st["status"] = "done"
+                st["history"][-1]["outcome"] = DONE
+                st["history"][-1]["why"] = (st["history"][-1].get("why", "")
+                                            + " [owner committed "
+                                            "COMPLETE_CANDIDATE]").strip()
+                save_state(st)
+                verdict(st)
+                return
+            st["status"] = "active"
+            save_state(st)
+            continue
         if d["done"] or d["blocked"]:
             verdict(st)
             return

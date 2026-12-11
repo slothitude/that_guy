@@ -238,6 +238,7 @@ def systemone_shim(payload: dict) -> dict:
                      for i in range(len(crit))}
         answers[name] = {"type": q.get("type", "score"), "score": score,
                          "legend": legend, "probabilities": probs,
+                         "probabilities_derived": True,
                          "confidence": conf,
                          "choice": legend.get(str(score))
                          if isinstance(score, int) else None}

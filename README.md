@@ -345,3 +345,44 @@ Guy's own operational history:
   D1 -> better outcomes -> better data. Not fine-tuning a chatbot:
   training a learned controller for an intelligent system, by the system
   it controls.
+
+## GSCL v2 — Proof-Carrying State (owner spec, 12-11)
+
+Full spec: `docs/GSCL_v2_proof_carrying_state.md`. The next evolution makes
+the governing rule enforceable in the runtime: models propose, workers
+attempt, verifiers assess — **none of them can declare a fact or complete
+a goal**. Every accepted state transition carries its own evidence.
+
+- **Verifier outcomes**: PROVED / REFUTED / INSUFFICIENT / CONFLICT. Only
+  PROVED commits a positive transition; the other three still create
+  Ledger events and are never silently converted into success.
+- **COMPLETE is derived, not granted**: D1 may say COMPLETE_CANDIDATE;
+  the acceptance gate alone commits GoalCompleted.
+- **Fanout under v2**: parallel reasoning, candidate generation and
+  read-only checks are free; state-changing execution holds ONE lease
+  (execution leases land in M7.3).
+- **Three stores, never conflated**: the goal Ledger (events, evidence),
+  routing memory (`memory.jsonl`), training capture (`train.jsonl`).
+
+**Roadmap**: M7.1 stop false commits (DONE — see below) · M7.2 event
+Ledger (stdlib SQLite, hash-chained, replayable) · M7.3 action contracts
++ receipts + execution leases · M7.4 proof-based completion · M7.5
+learned D1 controller on verified trajectories. **M8 (owner canon):
+Hermes as the GSCL execution runtime** — a `that-guy-gscl` Hermes plugin
+(assignment / report / evidence / status / approval + lifecycle hooks),
+an external Ledger service, one goal controller (That Guy), one worker
+runtime (Hermes). Hermes' own `/goal` is fail-open and never commits.
+
+### M7.1 — stop false commits: DONE
+
+- Verifier outage -> INSUFFICIENT, never progress (watchdog.gate fail-closed).
+- Progress, unknown and verified-done are distinct outcomes in state
+  history — partial work can no longer collapse into `done`.
+- Model `done` -> COMPLETE_CANDIDATE; at CLI speed the owner commits it,
+  in the endpoint the evidence gate would.
+- systemone shim probabilities flagged `probabilities_derived` (they are
+  derived from stated confidence, not native distributions).
+- Laws as tests: `tests/test_m71.py` — 9/9 green (verifier-down,
+  undecodable verdict, false-completion claim, PROVED done, partial
+  progress, distinct outcomes, candidate-not-done, commit-on-confirmation,
+  rejection-keeps-active).

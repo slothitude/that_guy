@@ -96,3 +96,25 @@ the house doesn't drive apps through the Windows GUI.
 System-2 builds the cathedral. System-1 keeps the builders building.
 That Guy doesn't do the work — he tells you what to do, so you never stand
 there deciding what to decide.
+
+## The router (pre + post)
+
+`router.py` is that_guy as a traffic cop for the home brain stack:
+
+- **PRE** — one `/v1/systemone` round trip, two typed questions: lane
+  (general/coding) picks the brain (hermes-4b chats, qwen4 codes — owner
+  rule 12-11), depth (light/standard/heavy) sets the thinking budget and
+  the round fanout. The ask rides in the state — a verdict about a
+  message d1 never saw is a coin toss wearing a uniform.
+- **POST** — `post_verify` scores a finished reply (on-ask? complete?).
+  The direction must be right AND the confidence over floor: d1 can be
+  maximally confident that a reply is off-ask (seen live 12-11). Weak
+  verdict -> escalate advice (next brain in the chain); `dispatch` hands
+  the winner to its sinks.
+
+    python router.py pre "the ask"
+    python router.py post "the ask" "the answer"
+
+**North star (owner 12-11): the next ReAct loop.** Pre -> act -> post per
+cycle, with fanout on heavy asks — parallel worker attempts, post-verified,
+winner ships. The router is that loop's controller layer.

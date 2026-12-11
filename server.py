@@ -256,7 +256,11 @@ def content_of(reply: dict) -> str:
     return str(msg.get("content") or "")
 
 
-def handle_chat(payload: dict) -> dict:
+def handle_chat(payload: dict, emit=None) -> dict:
+    """emit(stage: dict) — live progress callback; the SSE handler passes
+    one that streams status chunks, so a consumer sees what the router is
+    doing instead of staring at silence. Non-streaming: stays silent."""
+    emit = emit or (lambda stage: None)
     asked_model = payload.get("model") or VIRTUAL
     messages = payload.get("messages") or []
     ask = ask_of(messages)
@@ -270,13 +274,20 @@ def handle_chat(payload: dict) -> dict:
         brain = asked_model if asked_model in router.BRAINS else router.BRAINS[0]
         trace = {"pinned": brain} if asked_model in router.BRAINS \
             else {"routing": "off — passthrough"}
+        emit({"stage": "pinned", "brain": brain} if "pinned" in trace
+             else {"stage": "passthrough", "brain": brain})
     else:
-        pre = router.pre_route(ask, memory=recall_memory(ask))
+        mem = recall_memory(ask)
+        emit({"stage": "pre_route", "memory_lines": len(mem)})
+        pre = router.pre_route(ask, memory=mem)
         brain, budget = pre["brain"], pre["budget"]
         trace = {"pre_route": {k: pre.get(k) for k in ("lane", "depth", "brain")}}
+        emit({"stage": "pre_route", **trace["pre_route"],
+              "rounds": budget.get("rounds")})
     log(f"ask {ask[:60]!r} -> brain {brain} (rounds {budget.get('rounds')})")
 
     max_tokens = int(payload.get("max_tokens") or 0) or budget[brain]
+    emit({"stage": "brain_call", "brain": brain, "max_tokens": max_tokens})
 
     # FANOUT (owner 12-11): heavy-depth asks fire parallel attempts on the
     # routed brain; each is post-verified and the best-verified answer
@@ -285,38 +296,53 @@ def handle_chat(payload: dict) -> dict:
         fanout_on = (_settings["fanout"]
                      and (trace.get("pre_route") or {}).get("depth", {})
                      .get("level") == "heavy" and "pinned" not in trace)
+    pv = None
     if fanout_on:
         with _lock:
             n = max(1, int(_settings["fanout_n"]))
+        emit({"stage": "fanout", "attempts": n, "brain": brain})
         import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=n) as ex:
-            attempts = list(ex.map(lambda _: upstream_chat(
-                brain, messages, max_tokens, payload=payload), range(n)))
-        best = None
-        for att in attempts:
-            c = content_of(att)
-            if not c.strip():
-                continue
-            os.environ["THAT_GUY_CURRENT_BRAIN"] = brain
-            pvi = router.post_verify(ask, c)
-            if best is None or (pvi.get("confidence") or -1) > (best[2].get("confidence") or -1):
-                best = (att, c, pvi)
+            futs = [ex.submit(upstream_chat, brain, messages, max_tokens,
+                              payload=payload) for _ in range(n)]
+            best = None
+            verified_n = 0
+            for i, fut in enumerate(futs):
+                att = fut.result()
+                c = content_of(att)
+                if not c.strip():
+                    continue
+                verified_n += 1
+                emit({"stage": "fanout_attempt", "attempt": i + 1, "of": n,
+                      "chars": len(c)})
+                os.environ["THAT_GUY_CURRENT_BRAIN"] = brain
+                pvi = router.post_verify(ask, c)
+                emit({"stage": "fanout_verify", "attempt": i + 1,
+                      "ship": pvi.get("ship"), "confidence": pvi.get("confidence")})
+                if best is None or (pvi.get("confidence") or -1) > (best[2].get("confidence") or -1):
+                    best = (att, c, pvi)
         if best:
             reply, content, pv = best
-            trace["fanout"] = {"attempts": n, "verified": len(
-                [1 for att in attempts if content_of(att).strip()])}
+            trace["fanout"] = {"attempts": n, "verified": verified_n}
     else:
         reply = upstream_chat(brain, messages, max_tokens, payload=payload)
         content = content_of(reply)
-        pv = None
+        emit({"stage": "brain_reply", "brain": brain, "chars": len(content)})
 
     if pv is None:
         os.environ["THAT_GUY_CURRENT_BRAIN"] = brain
+        emit({"stage": "post_verify", "pass": 1, "brain": brain})
         pv = router.post_verify(ask, content)
+        emit({"stage": "post_verify", "pass": 1, "ship": pv.get("ship"),
+              "confidence": pv.get("confidence"),
+              "on_ask": (pv.get("on_ask") or {}).get("level"),
+              "complete": (pv.get("complete") or {}).get("level")})
     trace["post_verify"] = {k: pv.get(k) for k in ("ship", "confidence", "escalate_to")}
     shipped_brain = brain
     if not pv.get("ship") and pv.get("escalate_to"):
         esc = pv["escalate_to"]
+        emit({"stage": "escalate", "to": esc,
+              "why": f"first verdict conf {pv.get('confidence')}"})
         try:
             alt = upstream_chat(esc, messages,
                                 max(int(budget.get(esc, 4096)), 4096) * 2,
@@ -324,7 +350,10 @@ def handle_chat(payload: dict) -> dict:
             alt_content = content_of(alt)
             if alt_content.strip():
                 os.environ["THAT_GUY_CURRENT_BRAIN"] = esc
+                emit({"stage": "post_verify", "pass": 2, "brain": esc})
                 pv2 = router.post_verify(ask, alt_content)
+                emit({"stage": "post_verify", "pass": 2, "ship": pv2.get("ship"),
+                      "confidence": pv2.get("confidence")})
                 if pv2.get("ship"):
                     trace["escalated"] = esc
                     trace["post_verify"] = pv2
@@ -341,6 +370,9 @@ def handle_chat(payload: dict) -> dict:
               "brain": shipped_brain, "escalated": trace.get("escalated"),
               "ship": trace["post_verify"].get("ship"),
               "conf": trace["post_verify"].get("confidence")})
+    emit({"stage": "ship", "brain": shipped_brain,
+          "ship": trace["post_verify"].get("ship"),
+          "confidence": trace["post_verify"].get("confidence")})
     log(f"ship brain={shipped_brain} ship={trace['post_verify'].get('ship')} "
         f"conf={trace['post_verify'].get('confidence')} {time.time()-t0:.1f}s")
 
@@ -379,10 +411,19 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _sse_frame(self, payload: dict) -> bytes:
+        return b"data: " + json.dumps(payload, ensure_ascii=False).encode() + b"\n\n"
+
     def _send_sse(self, out: dict) -> None:
         """Proper chunk shape: streaming clients parse choices[].delta — a
         message-shaped chunk reads as empty (seen live 12-11: hermes said
         'no reply' while the endpoint shipped verified answers)."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self._write_final(out)
+
+    def _write_final(self, out: dict) -> None:
         base = {"id": out.get("id"), "object": "chat.completion.chunk",
                 "created": out.get("created"), "model": out.get("model")}
         ch = (out.get("choices") or [{}])[0]
@@ -390,16 +431,11 @@ class Handler(BaseHTTPRequestHandler):
         delta = {"role": "assistant", "content": msg.get("content") or ""}
         if msg.get("reasoning_content"):
             delta["reasoning_content"] = msg["reasoning_content"]
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.end_headers()
-        self.wfile.write(b"data: " + json.dumps({**base, "choices": [
-            {"index": 0, "delta": delta, "finish_reason": None}]},
-            ensure_ascii=False).encode() + b"\n\n")
-        self.wfile.write(b"data: " + json.dumps({**base, "choices": [
+        self.wfile.write(self._sse_frame({**base, "choices": [
+            {"index": 0, "delta": delta, "finish_reason": None}]}))
+        self.wfile.write(self._sse_frame({**base, "choices": [
             {"index": 0, "delta": {},
-             "finish_reason": ch.get("finish_reason") or "stop"}]},
-            ensure_ascii=False).encode() + b"\n\n")
+             "finish_reason": ch.get("finish_reason") or "stop"}]}))
         self.wfile.write(b"data: [DONE]\n\n")
 
     def _body(self) -> dict:
@@ -465,14 +501,80 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": {
                     "message": f"bad body: {e}", "type": "invalid_request_error"}})
             try:
-                out = handle_chat(payload)
+                if payload.get("stream"):
+                    rid = f"chatcmpl-that-guy-{int(time.time()*1000)}"
+                    created = int(time.time())
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+
+                    def stage_text(stage: dict) -> str:
+                        s = stage.get("stage")
+                        if s == "pre_route":
+                            lane = stage.get("lane") or {}
+                            depth = stage.get("depth") or {}
+                            parts = []
+                            if lane.get("level"):
+                                parts.append(f"lane={lane['level']} "
+                                             f"({lane.get('confidence')})")
+                            if depth.get("level"):
+                                parts.append(f"depth={depth['level']}")
+                            if stage.get("brain"):
+                                parts.append(f"brain={stage['brain']}")
+                            return "<deciding>" + ", ".join(parts) + "</deciding>\n"
+                        if s in ("post_verify", "fanout_verify"):
+                            return (f"<routing>verify: ship={stage.get('ship')} "
+                                    f"conf={stage.get('confidence')}</routing>\n")
+                        if s == "escalate":
+                            return (f"<routing>escalating to {stage.get('to')} "
+                                    f"({stage.get('why')})</routing>\n")
+                        return "<routing>" + " ".join(
+                            f"{k}={v}" for k, v in stage.items()
+                            if k != "stage") + f" [{s}]</routing>\n"
+
+                    def emit(stage: dict) -> None:
+                        # THAT GUY's visible thinking (owner 12-11, the
+                        # deepseek moment): stages stream as reasoning deltas
+                        # wrapped in <deciding>/<routing> — reasoning-aware
+                        # clients show the d1 loop live; the answer lands
+                        # clean in content. SSE comments ride along for curl
+                        # humans.
+                        try:
+                            line = stage_text(stage)
+                            self.wfile.write(b": that-guy "
+                                             + json.dumps(stage,
+                                                          ensure_ascii=False)
+                                             .encode() + b"\n\n")
+                            self.wfile.write(self._sse_frame(
+                                {"id": rid, "object": "chat.completion.chunk",
+                                 "created": created,
+                                 "model": payload.get("model") or VIRTUAL,
+                                 "choices": [{"index": 0, "delta": {
+                                     "reasoning_content": line},
+                                     "finish_reason": None}]}))
+                            self.wfile.flush()
+                        except Exception:
+                            pass
+
+                    out = handle_chat(payload, emit)
+                    out["id"], out["created"] = rid, created
+                    self._write_final(out)
+                else:
+                    out = handle_chat(payload)
+                    self._send(200, out)
             except Exception as e:
                 _counters["errors"] += 1
                 log(f"upstream failure: {type(e).__name__}: {e}")
-                return self._send(502, {"error": {
-                    "message": f"{type(e).__name__}: {e}", "type": "upstream_error"}})
-            return self._send_sse(out) if payload.get("stream") \
-                else self._send(200, out)
+                err = {"error": {"message": f"{type(e).__name__}: {e}",
+                                 "type": "upstream_error"}}
+                if payload.get("stream"):
+                    try:
+                        self.wfile.write(self._sse_frame(err))
+                        self.wfile.write(b"data: [DONE]\n\n")
+                    except Exception:
+                        pass
+                else:
+                    self._send(502, err)
         if path == "/v1/control/settings":
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",

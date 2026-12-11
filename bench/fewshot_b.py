@@ -1,4 +1,6 @@
-import json, urllib.request
+import json
+import os
+import urllib.request
 
 SYSTEM = """You are D1, a routing decision core. Given a goal's state, decide the single next justified action.
 
@@ -61,10 +63,13 @@ CASES = [
 ]
 
 def decide(state):
-    body = json.dumps({"model": "hermes-4b", "stream": False, "max_tokens": 2500,
-                       "temperature": 0.2,
-                       "messages": [{"role": "system", "content": SYSTEM},
-                                    {"role": "user", "content": "State: " + json.dumps(state) + "\nDecision:"}]}).encode()
+    body = {"model": "hermes-4b", "stream": False, "max_tokens": 2500,
+            "temperature": 0.2,
+            "messages": [{"role": "system", "content": SYSTEM},
+                         {"role": "user", "content": "State: " + json.dumps(state) + "\nDecision:"}]}
+    if os.environ.get("BENCH_NOTHINK"):
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+    body = json.dumps(body).encode()
     req = urllib.request.Request("http://192.168.0.33:8180/v1/chat/completions", data=body,
                                  headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(req, timeout=300) as r:

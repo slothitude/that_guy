@@ -113,6 +113,9 @@ def call_tool(name, args):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def _json(self, code, payload):
+        self._respond(code, json.dumps(payload, ensure_ascii=False).encode())
+
     def _respond(self, code, body_bytes, content_type="application/json",
                  session=False):
         self.send_response(code)

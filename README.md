@@ -149,9 +149,16 @@ essays, just decisions with confidence. Two stages on the LAN llama-swap:
    number it types about itself.
 
 Under the confidence floor (`THAT_GUY_D1_MIN_CONF`, default 0.6) he
-re-drafts and re-gates (`THAT_GUY_D1_PASSES`, default 2), then escalates
-once to the other d1 model. Still unsure? **Blocked**, with the tentative
-action shown — he doesn't guess quietly.
+re-drafts and re-gates (`THAT_GUY_D1_PASSES`, default 2), then escalates.
+Still unsure? **Blocked**, with the tentative action shown — he doesn't
+guess quietly.
+
+**d1-2B is RETIRED (owner 12-11).** The decider role is played by the
+hermes lineage itself — few-shot decision prompt, no-think — until the
+fine-tuned D1 adapter takes the post (one lineage, two roles). d1-omni
+now runs the goal-loop gate; the d1-2B llama-swap entry stays on demand
+like the rest of the retired pool. Confidence from the prompt-decider is
+model-typed; the closed-enum law returns in full when the adapter lands.
 
 Backends: `d1` (default, d1-2B → d1-omni escalation) · `d1_omni` (pinned) ·
 `rules` (deterministic, the ONLY fallback) · `llm` (wordier, off-chain) ·
@@ -175,8 +182,11 @@ GSCL stages 2–6 invisibly:
   maximally confident a reply is off-ask (seen live 12-11). Empty content
   from a thinking-burned budget gets one double-budget retry, then an
   honest system note ships — never silence.
-- **Fanout**: heavy asks fire N parallel attempts, each verified, the
-  best-verified ships.
+- **Fanout**: heavy-depth asks fire N parallel attempts on the routed
+  brain (settings `fanout` + `fanout_n`, default 2). Every attempt is
+  post-verified separately; the best-verified answer ships, the trace
+  shows attempts + verify verdicts. Light/standard = single attempt.
+  The attempts are parallel — the action is never (law 1).
 - **Escalate**: weak verdict → ONE escalation to the next brain.
 - **Visible thinking**: stages stream as reasoning deltas wrapped in
   `<deciding>`/`<routing>` — the d1 loop live, the answer clean in content.
@@ -194,6 +204,10 @@ Lives at Lappy `~/that_guy-endpoint/` (user unit `that-guy.service`,
     POST /v1/control/memory/clear
     GET  /v1/control/counters
     POST /v1/control/decide          {"goal": ...} -> THE next action over HTTP
+    POST /v1/systemone               d1-lane-compatible shim on the decider:
+                                     same contract, every call captured as a
+                                     LoRA training example (train.jsonl)
+    POST /v1/proxy/chat/completions  raw passthrough to llama-swap, captured
 
 Settings (persisted `settings.json`, hot-applied): `brains`
 [chat, coding] · `lane_min_conf` 0.7 · `post_min_conf` 0.7 ·
@@ -202,6 +216,14 @@ Settings (persisted `settings.json`, hot-applied): `brains`
 d1 no-think (owner 12-11): one verdict per decision, ~190ms prepass;
 bring the deliberation back with `{"route_passes": 2, "post_confirm_pass":
 true}`.
+
+### Training capture — the LoRA flywheel
+
+`/v1/systemone` and the proxy write every exchange to `train.jsonl`
+(THAT_GUY_TRAIN): state + questions in, verdicts out, latency, model.
+That file is the seed dataset for the fine-tuned D1 adapter — the
+system learns its own controller from its own calls. Verified outcomes
+join at training time; capture never blocks serving.
 
 ### Memory — BM25 + embedding graph
 

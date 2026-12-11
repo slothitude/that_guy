@@ -148,7 +148,9 @@ essays, just decisions with confidence. Two stages on the LAN llama-swap:
    law): the confidence is the decision model's own probability, not a
    number it types about itself.
 
-Under the confidence floor (`THAT_GUY_D1_MIN_CONF`, default 0.6) he
+Under the confidence floor (`THAT_GUY_D1_MIN_CONF`, default **0.52** —
+owner 12-11: verdicts near 50% are coin flips; the sheriff trusts 52%
+and says so below it) he
 re-drafts and re-gates (`THAT_GUY_D1_PASSES`, default 2), then escalates.
 Still unsure? **Blocked**, with the tentative action shown — he doesn't
 guess quietly.
@@ -281,6 +283,15 @@ its Commit.
     THAT_GUY_WORKER_CMD='dsh headless --patch ~/.dsh/local-qwen4.patch.yml "{action}"' \
         python watchdog.py "fix the flaky test on main"
 
+Or adopt a live dsh session and keep IT progressing (owner 12-11, ANT WAR):
+
+    THAT_GUY_WORKER_CMD='dsh headless --profile headless \
+        --session-id session-d77e3d87-e158-4add-86eb-3f22309b97d0 "{action}"' \
+        python watchdog.py "ANT WAR build: keep the session progressing"
+
+Each prod resumes that session with full context; the gate judges what
+came back.
+
 ## The Sheriff
 
 **That Guy is like an AI sheriff enforcing the Lore. Only the sheriff can
@@ -288,6 +299,11 @@ allow/accept — iaw the Lore.** His gates ARE the law: a low-confidence
 verdict is not shyness, it is the sheriff refusing to accept what the Lore
 doesn't back. Blocked means the sheriff said no; come back with a better
 case. (Owner canon, 12-11.)
+
+**The soul is crosslinked**: `SOUL.md` (the Lore, the office, the voice)
+sits beside the code and is injected into every decision contract — every
+gate judges iaw the Lore, and the ledger records the rulings. Memory and
+soul are one document apart, not two worlds.
 
 ## Run as a DSH plugin
 

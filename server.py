@@ -1,0 +1,559 @@
+#!/usr/bin/env python3
+"""that_guy endpoint — the router as an OpenAI-compatible service with a
+control API.
+
+A model wrapper over llama-swap: point Hermes (or anything that speaks
+OpenAI) HERE instead of at llama-swap, and every chat completion gets the
+full router treatment, invisibly:
+
+  pre-route   lane (general/coding -> hermes-4b/qwen4) + depth (light/
+              standard/heavy -> thinking budget), one d1 systemone round
+              trip with ensemble passes
+  brain call  forwarded to the chosen brain on llama-swap
+  post-verify on-ask? complete? — confirming pass before escalate advice
+  escalate    weak verdict -> one escalation to the next brain at a heavy
+              budget; ship whichever answer verifies
+  reply       standard OpenAI chat.completion, with a "that_guy" trace
+              field carrying the verdicts
+
+GET /v1/models lists the real brains plus the virtual "that-guy" model
+(routed by content). Asking for a brain BY NAME skips the pre-router and
+pins that brain — the power-user escape hatch.
+
+CONTROL API (settings, live-mutable, persisted):
+  GET  /v1/control/settings   -> current settings + counters
+  POST /v1/control/settings   -> partial update, validated, saved, applied
+       {"brains": ["hermes-4b", "qwen4"],
+        "lane_min_conf": 0.7, "post_min_conf": 0.6,
+        "route_passes": 2, "routing": true,
+        "depth_budgets": {"light": {...}, ...}}
+  GET  /v1/control/counters   -> request/ship/escalate counters
+Settings live in settings.json next to this file (THAT_GUY_SETTINGS).
+
+Streaming: buffered — the whole reply is generated, verified, possibly
+escalated, then emitted as ONE SSE chunk. No token-by-token trickle: the
+post router cannot retract a half-shipped answer.
+
+Stdlib only. Env: THAT_GUY_URL (default http://192.168.0.33:8180/v1),
+THAT_GUY_BIND (default 0.0.0.0:8186), THAT_GUY_KEY (optional bearer),
+THAT_GUY_LOG (path), THAT_GUY_SETTINGS (path).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "backends"))
+import router  # noqa: E402  (that_guy router.py, same dir)
+import memory  # noqa: E402  (that_guy memory.py — BM25 + embedding graph)
+import d1 as d1_backend  # noqa: E402  (that_guy backends/d1.py — the decider)
+
+BIND = os.environ.get("THAT_GUY_BIND", "0.0.0.0:8186")
+UPSTREAM = os.environ.get("THAT_GUY_URL",
+                          "http://192.168.0.33:8180/v1").rstrip("/")
+API_KEY = os.environ.get("THAT_GUY_KEY", "")
+LOG_PATH = os.environ.get("THAT_GUY_LOG", "")
+SETTINGS_PATH = os.environ.get(
+    "THAT_GUY_SETTINGS",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json"))
+MEMORY_PATH = os.environ.get(
+    "THAT_GUY_MEMORY",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory.jsonl"))
+VIRTUAL = "that-guy"
+CTX_DECLARE = 65536   # declared window for the virtual model (Hermes' 64k gate)
+
+_lock = threading.Lock()
+_counters = {"requests": 0, "shipped": 0, "escalated": 0, "errors": 0}
+
+
+# ------------------------------------------------------------- settings ----
+
+def defaults() -> dict:
+    return {
+        "brains": list(router.BRAINS),          # [chat lane, coding lane]
+        "lane_min_conf": router.LANE_MIN_CONF,
+        "post_min_conf": router.POST_MIN_CONF,
+        "route_passes": router.ROUTE_PASSES,
+        "routing": True,                         # False = passthrough, no pre-route
+        "fanout": True,                          # heavy asks -> parallel attempts
+        "fanout_n": 2,                           # attempts per fanout (2-4 sane)
+        "depth_budgets": json.loads(json.dumps(router.DEPTH_BUDGETS)),
+    }
+
+
+def load_settings() -> dict:
+    st = defaults()
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            disk = json.load(f)
+        for k, v in disk.items():
+            if k in st:
+                st[k] = v
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log(f"settings file unreadable ({e}) — defaults stand")
+    apply_settings(st)
+    return st
+
+
+def apply_settings(st: dict) -> None:
+    """Push settings into the router's live knobs (module globals the
+    router functions read at call time)."""
+    router.BRAINS[:] = list(st["brains"])
+    router.LANE_MIN_CONF = float(st["lane_min_conf"])
+    router.POST_MIN_CONF = float(st["post_min_conf"])
+    router.ROUTE_PASSES = max(1, int(st["route_passes"]))
+    router.DEPTH_BUDGETS.clear()
+    router.DEPTH_BUDGETS.update(st["depth_budgets"])
+
+
+def save_settings(st: dict) -> None:
+    with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+        json.dump(st, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+
+def valid_update(update: dict) -> tuple[dict, str | None]:
+    """Validate a partial update against the current settings. Returns
+    (merged, error). Unknown keys and wrong types are rejected, not
+    silently dropped — the control API does not guess."""
+    with _lock:
+        merged = json.loads(json.dumps(_settings))
+    for k, v in update.items():
+        if k not in merged:
+            return {}, f"unknown setting: {k}"
+        if k == "brains":
+            if (not isinstance(v, list) or len(v) != 2
+                    or not all(isinstance(x, str) and x for x in v)):
+                return {}, "brains must be [chat_brain, coding_brain] (2 strings)"
+            merged[k] = list(v)
+        elif k == "routing":
+            if not isinstance(v, bool):
+                return {}, "routing must be true/false"
+            merged[k] = v
+        elif k == "fanout":
+            if not isinstance(v, bool):
+                return {}, "fanout must be true/false"
+            merged[k] = v
+        elif k == "fanout_n":
+            if not isinstance(v, int) or not 1 <= v <= 4:
+                return {}, "fanout_n must be 1..4"
+            merged[k] = int(v)
+        elif k in ("lane_min_conf", "post_min_conf"):
+            if not isinstance(v, (int, float)) or not 0.0 <= v <= 1.0:
+                return {}, f"{k} must be 0.0..1.0"
+            merged[k] = float(v)
+        elif k == "route_passes":
+            if not isinstance(v, int) or not 1 <= v <= 10:
+                return {}, "route_passes must be 1..10"
+            merged[k] = int(v)
+        elif k == "depth_budgets":
+            if not isinstance(v, dict):
+                return {}, "depth_budgets must be an object"
+            for lvl, b in v.items():
+                if lvl not in merged[k]:
+                    return {}, f"unknown depth level: {lvl}"
+                if not isinstance(b, dict):
+                    return {}, f"depth_budgets[{lvl}] must be an object"
+                for brain, tok in b.items():
+                    if brain not in ("qwen4", "hermes-4b", "rounds"):
+                        return {}, f"unknown budget key: {brain}"
+                    if not isinstance(tok, int) or tok <= 0:
+                        return {}, f"depth_budgets[{lvl}][{brain}] must be a positive int"
+                merged[k][lvl].update(b)
+    return merged, None
+
+
+_settings = defaults()
+
+
+def log(msg: str) -> None:
+    line = f"{time.strftime('%H:%M:%S')} [that-guy] {msg}"
+    print(line, flush=True)
+    if LOG_PATH:
+        try:
+            with open(LOG_PATH, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except Exception:
+            pass
+
+
+# -------------------------------------------------------------- memory ----
+
+def remember(entry: dict) -> None:
+    """Append one routing outcome to the ledger with its embedding vector —
+    the entry IS a graph node (open-append, never rewritten — the same law
+    as the home chain's lore ledger)."""
+    try:
+        vecs = memory.embed([entry.get("ask") or ""])
+        if vecs:
+            entry["vec"] = vecs[0]
+        with open(MEMORY_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception as e:
+        log(f"memory write failed: {type(e).__name__}: {e}")
+
+
+def recall_memory(query: str, limit: int = 8) -> list[str]:
+    """Hybrid recall (BM25 + embedding graph) over the ledger, as short
+    outcome lines for d1's prepass state. Memory down -> no lines; the
+    router never blocks on its own memory."""
+    try:
+        with open(MEMORY_PATH, encoding="utf-8", errors="replace") as f:
+            entries = [json.loads(x) for x in f.read().splitlines() if x.strip()]
+    except FileNotFoundError:
+        return []
+    except Exception:
+        return []
+    hits, mode = memory.recall(query, entries, k=limit)
+    if not hits:
+        return []
+    out = [f"[memory {mode}]"]
+    for e in hits[-limit:]:
+        out.append(f"{e.get('lane')}/{e.get('depth')} -> {e.get('brain')} "
+                   f"ship={e.get('ship')} conf={e.get('conf')} "
+                   f"ask={str(e.get('ask'))[:60]}")
+    return out
+
+
+# ------------------------------------------------------------ routing ----
+
+def upstream_chat(model: str, messages: list, max_tokens: int,
+                  timeout: int = 600, payload: dict | None = None) -> dict:
+    body = {"model": model, "messages": messages, "temperature": 0.2,
+            "max_tokens": max_tokens, "stream": False}
+    # the consumer's tool surface rides through — Hermes sends tools on
+    # every agent turn and the brain cannot emit tool_calls without them
+    for k in ("tools", "tool_choice", "chat_template_kwargs"):
+        if payload and payload.get(k) is not None:
+            body[k] = payload[k]
+    req = urllib.request.Request(UPSTREAM + "/chat/completions",
+                                 data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"},
+                                 method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def ask_of(messages: list) -> str:
+    for m in reversed(messages or []):
+        if isinstance(m, dict) and m.get("role") == "user":
+            return str(m.get("content") or "")
+    return ""
+
+
+def content_of(reply: dict) -> str:
+    msg = (reply.get("choices") or [{}])[0].get("message") or {}
+    return str(msg.get("content") or "")
+
+
+def handle_chat(payload: dict) -> dict:
+    asked_model = payload.get("model") or VIRTUAL
+    messages = payload.get("messages") or []
+    ask = ask_of(messages)
+    t0 = time.time()
+    _counters["requests"] += 1
+
+    with _lock:
+        routing = _settings["routing"]
+        budget = json.loads(json.dumps(_settings["depth_budgets"]["standard"]))
+    if asked_model in router.BRAINS or not routing:
+        brain = asked_model if asked_model in router.BRAINS else router.BRAINS[0]
+        trace = {"pinned": brain} if asked_model in router.BRAINS \
+            else {"routing": "off — passthrough"}
+    else:
+        pre = router.pre_route(ask, memory=recall_memory(ask))
+        brain, budget = pre["brain"], pre["budget"]
+        trace = {"pre_route": {k: pre.get(k) for k in ("lane", "depth", "brain")}}
+    log(f"ask {ask[:60]!r} -> brain {brain} (rounds {budget.get('rounds')})")
+
+    max_tokens = int(payload.get("max_tokens") or 0) or budget[brain]
+
+    # FANOUT (owner 12-11): heavy-depth asks fire parallel attempts on the
+    # routed brain; each is post-verified and the best-verified answer
+    # ships. Light/standard = single attempt as before.
+    with _lock:
+        fanout_on = (_settings["fanout"]
+                     and (trace.get("pre_route") or {}).get("depth", {})
+                     .get("level") == "heavy" and "pinned" not in trace)
+    if fanout_on:
+        with _lock:
+            n = max(1, int(_settings["fanout_n"]))
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=n) as ex:
+            attempts = list(ex.map(lambda _: upstream_chat(
+                brain, messages, max_tokens, payload=payload), range(n)))
+        best = None
+        for att in attempts:
+            c = content_of(att)
+            if not c.strip():
+                continue
+            os.environ["THAT_GUY_CURRENT_BRAIN"] = brain
+            pvi = router.post_verify(ask, c)
+            if best is None or (pvi.get("confidence") or -1) > (best[2].get("confidence") or -1):
+                best = (att, c, pvi)
+        if best:
+            reply, content, pv = best
+            trace["fanout"] = {"attempts": n, "verified": len(
+                [1 for att in attempts if content_of(att).strip()])}
+    else:
+        reply = upstream_chat(brain, messages, max_tokens, payload=payload)
+        content = content_of(reply)
+        pv = None
+
+    if pv is None:
+        os.environ["THAT_GUY_CURRENT_BRAIN"] = brain
+        pv = router.post_verify(ask, content)
+    trace["post_verify"] = {k: pv.get(k) for k in ("ship", "confidence", "escalate_to")}
+    shipped_brain = brain
+    if not pv.get("ship") and pv.get("escalate_to"):
+        esc = pv["escalate_to"]
+        try:
+            alt = upstream_chat(esc, messages,
+                                max(int(budget.get(esc, 4096)), 4096) * 2,
+                                payload=payload)
+            alt_content = content_of(alt)
+            if alt_content.strip():
+                os.environ["THAT_GUY_CURRENT_BRAIN"] = esc
+                pv2 = router.post_verify(ask, alt_content)
+                if pv2.get("ship"):
+                    trace["escalated"] = esc
+                    trace["post_verify"] = pv2
+                    reply, content = alt, alt_content
+                    shipped_brain = esc
+                    _counters["escalated"] += 1
+                    log(f"escalated to {esc} — escalated answer ships")
+        except Exception as e:
+            trace["escalate_error"] = f"{type(e).__name__}: {e}"[:140]
+    _counters["shipped"] += 1
+    lane = (trace.get("pre_route") or {}).get("lane") or {}
+    remember({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "ask": ask[:200],
+              "lane": lane.get("level"), "depth": (trace.get("pre_route") or {}).get("depth"),
+              "brain": shipped_brain, "escalated": trace.get("escalated"),
+              "ship": trace["post_verify"].get("ship"),
+              "conf": trace["post_verify"].get("confidence")})
+    log(f"ship brain={shipped_brain} ship={trace['post_verify'].get('ship')} "
+        f"conf={trace['post_verify'].get('confidence')} {time.time()-t0:.1f}s")
+
+    return {
+        "id": f"chatcmpl-that-guy-{int(time.time()*1000)}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": asked_model,
+        "choices": reply.get("choices") or [
+            {"index": 0, "message": {"role": "assistant", "content": content},
+             "finish_reason": "stop"}],
+        "usage": reply.get("usage") or {},
+        "that_guy": trace,
+    }
+
+
+def models_doc() -> dict:
+    def m(mid: str) -> dict:
+        return {"id": mid, "object": "model", "created": 0,
+                "owned_by": "that-guy",
+                "context_length": CTX_DECLARE, "context_window": CTX_DECLARE,
+                "capabilities": {"function_calling": True}}
+    with _lock:
+        brains = list(_settings["brains"])
+    return {"object": "list", "data": [m(VIRTUAL)] + [m(b) for b in brains]}
+
+
+# ------------------------------------------------------------- handler ----
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, code: int, payload) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_sse(self, out: dict) -> None:
+        """Proper chunk shape: streaming clients parse choices[].delta — a
+        message-shaped chunk reads as empty (seen live 12-11: hermes said
+        'no reply' while the endpoint shipped verified answers)."""
+        base = {"id": out.get("id"), "object": "chat.completion.chunk",
+                "created": out.get("created"), "model": out.get("model")}
+        ch = (out.get("choices") or [{}])[0]
+        msg = ch.get("message") or {}
+        delta = {"role": "assistant", "content": msg.get("content") or ""}
+        if msg.get("reasoning_content"):
+            delta["reasoning_content"] = msg["reasoning_content"]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.wfile.write(b"data: " + json.dumps({**base, "choices": [
+            {"index": 0, "delta": delta, "finish_reason": None}]},
+            ensure_ascii=False).encode() + b"\n\n")
+        self.wfile.write(b"data: " + json.dumps({**base, "choices": [
+            {"index": 0, "delta": {},
+             "finish_reason": ch.get("finish_reason") or "stop"}]},
+            ensure_ascii=False).encode() + b"\n\n")
+        self.wfile.write(b"data: [DONE]\n\n")
+
+    def _body(self) -> dict:
+        length = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(length) or b"{}")
+
+    def _authed(self) -> bool:
+        return not API_KEY or \
+            self.headers.get("Authorization") == f"Bearer {API_KEY}"
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path in ("/health", "/v1/health"):
+            self._send(200, {"ok": True, "service": "that-guy",
+                             "upstream": UPSTREAM})
+        elif path in ("/v1/models", "/models"):
+            self._send(200, models_doc())
+        elif path == "/v1/control/settings":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            with _lock:
+                self._send(200, {"settings": _settings, "counters": _counters})
+        elif path == "/v1/control/counters":
+            with _lock:
+                self._send(200, _counters)
+        elif path == "/v1/control/memory":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                limit = min(200, max(1, int((q.get("limit") or ["20"])[0])))
+            except ValueError:
+                limit = 20
+            try:
+                with open(MEMORY_PATH, encoding="utf-8", errors="replace") as f:
+                    lines = f.read().splitlines()
+            except FileNotFoundError:
+                lines = []
+            entries = []
+            for x in lines:
+                try:
+                    entries.append(json.loads(x))
+                except Exception:
+                    continue
+            self._send(200, {"recent": entries[-limit:], "total": len(entries),
+                             "graph": memory.graph_stats(entries)})
+        else:
+            self._send(404, {"error": {"message": f"no route {path}",
+                                       "type": "not_found_error"}})
+
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        if path in ("/v1/chat/completions", "/chat/completions"):
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                payload = self._body()
+            except Exception as e:
+                return self._send(400, {"error": {
+                    "message": f"bad body: {e}", "type": "invalid_request_error"}})
+            try:
+                out = handle_chat(payload)
+            except Exception as e:
+                _counters["errors"] += 1
+                log(f"upstream failure: {type(e).__name__}: {e}")
+                return self._send(502, {"error": {
+                    "message": f"{type(e).__name__}: {e}", "type": "upstream_error"}})
+            return self._send_sse(out) if payload.get("stream") \
+                else self._send(200, out)
+        if path == "/v1/control/settings":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                update = self._body()
+            except Exception as e:
+                return self._send(400, {"error": {
+                    "message": f"bad body: {e}", "type": "invalid_request_error"}})
+            merged, err = valid_update(update)
+            if err:
+                return self._send(400, {"error": {"message": err,
+                                                  "type": "invalid_request_error"}})
+            with _lock:
+                _settings.clear()
+                _settings.update(merged)
+                apply_settings(_settings)
+                save_settings(_settings)
+            log(f"settings updated: {update}")
+            return self._send(200, {"settings": _settings, "counters": _counters})
+        if path == "/v1/control/decide":
+            # THE DECIDER — that_guy's original job over HTTP: one goal in,
+            # THE single next action out (d1 closed-enum recipe, native
+            # confidence). Stateless here; the stateful goal loop stays in
+            # the CLI. Tools/cron/anything can call it as their decider.
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                body = self._body()
+            except Exception as e:
+                return self._send(400, {"error": {
+                    "message": f"bad body: {e}", "type": "invalid_request_error"}})
+            goal = str(body.get("goal") or "").strip()
+            if not goal:
+                return self._send(400, {"error": {
+                    "message": "goal is required", "type": "invalid_request_error"}})
+            ctx = {"goal": goal[:300], "status": body.get("status") or "continue",
+                   "resolved": int(body.get("resolved") or 0),
+                   "history": list(body.get("history") or [])[-5:],
+                   "queue": [str(x) for x in (body.get("queue") or [])[:3]]}
+            try:
+                res = d1_backend.decide(ctx)
+            except Exception as e:
+                return self._send(502, {"error": {
+                    "message": f"decider upstream: {type(e).__name__}: {e}",
+                    "type": "upstream_error"}})
+            log(f"decide {goal[:50]!r} -> {res['action'][:50]!r} "
+                f"conf={res.get('confidence')}")
+            return self._send(200, {"goal": ctx["goal"], **res})
+        if path == "/v1/control/memory/clear":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            cleared = 0
+            try:
+                with open(MEMORY_PATH, encoding="utf-8", errors="replace") as f:
+                    cleared = len(f.read().splitlines())
+                os.remove(MEMORY_PATH)
+            except FileNotFoundError:
+                pass
+            log(f"memory cleared ({cleared} entries)")
+            return self._send(200, {"cleared": cleared})
+        self._send(404, {"error": {"message": f"no route {path}",
+                                   "type": "not_found_error"}})
+
+    def log_message(self, fmt, *args):  # quiet default access log
+        pass
+
+
+def main():
+    global _settings
+    _settings = load_settings()
+    host, _, port = BIND.rpartition(":")
+    srv = ThreadingHTTPServer((host or "0.0.0.0", int(port)), Handler)
+    srv.daemon_threads = True
+    log(f"that-guy endpoint on {BIND} -> upstream {UPSTREAM} "
+        f"(virtual {VIRTUAL} + brains {', '.join(_settings['brains'])}; "
+        f"routing {'on' if _settings['routing'] else 'OFF'})")
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

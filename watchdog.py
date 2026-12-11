@@ -90,7 +90,8 @@ def prod(action: str) -> str:
 
 
 def gate(goal: str, action: str, output: str) -> dict:
-    """d1 judges the worker's output: progressed or stalled, done or not.
+    """The sheriff's gate: d1 judges the worker's output iaw the Lore —
+    progressed or stalled, done or not. Only the sheriff allows/accepts.
     Honest unknowns -> progressed (with a note), never a silent wedge."""
     state = (f"GOAL: {str(goal)[:250]}\nACTION GIVEN TO THE WORKER: "
              f"{str(action)[:250]}\nWORKER OUTPUT:\n{str(output)[:1200]}")

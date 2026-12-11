@@ -48,6 +48,7 @@ DEPTH_LEVELS = ["light", "standard", "heavy"]
 LANE_MIN_CONF = float(os.environ.get("THAT_GUY_ROUTE_MIN_CONF", "0.7"))
 POST_MIN_CONF = float(os.environ.get("THAT_GUY_POST_MIN_CONF", "0.6"))
 ROUTE_PASSES = max(1, int(os.environ.get("THAT_GUY_ROUTE_PASSES", "2")))
+POST_CONFIRM = os.environ.get("THAT_GUY_POST_CONFIRM", "1") not in ("0", "false")
 MODEL_SYS1 = os.environ.get("THAT_GUY_D1_MODEL", "d1-2B")
 
 
@@ -198,7 +199,7 @@ def post_verify(ask: str, answer: str) -> dict:
         return (good and conf is not None and conf >= POST_MIN_CONF), conf
 
     ship, conf = _score(on_ask, complete)
-    if not ship:
+    if not ship and POST_CONFIRM:
         try:
             on_ask2, complete2 = _ask_verify(ask, answer)
             if on_ask2["level"] != "unknown" and complete2["level"] != "unknown":

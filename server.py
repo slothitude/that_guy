@@ -82,6 +82,7 @@ def defaults() -> dict:
         "lane_min_conf": router.LANE_MIN_CONF,
         "post_min_conf": router.POST_MIN_CONF,
         "route_passes": router.ROUTE_PASSES,
+        "post_confirm_pass": router.POST_CONFIRM,  # d1 no-think: False = one verdict, no re-ask
         "routing": True,                         # False = passthrough, no pre-route
         "fanout": True,                          # heavy asks -> parallel attempts
         "fanout_n": 2,                           # attempts per fanout (2-4 sane)
@@ -112,6 +113,7 @@ def apply_settings(st: dict) -> None:
     router.LANE_MIN_CONF = float(st["lane_min_conf"])
     router.POST_MIN_CONF = float(st["post_min_conf"])
     router.ROUTE_PASSES = max(1, int(st["route_passes"]))
+    router.POST_CONFIRM = bool(st.get("post_confirm_pass", True))
     router.DEPTH_BUDGETS.clear()
     router.DEPTH_BUDGETS.update(st["depth_budgets"])
 
@@ -156,6 +158,10 @@ def valid_update(update: dict) -> tuple[dict, str | None]:
             if not isinstance(v, int) or not 1 <= v <= 10:
                 return {}, "route_passes must be 1..10"
             merged[k] = int(v)
+        elif k == "post_confirm_pass":
+            if not isinstance(v, bool):
+                return {}, "post_confirm_pass must be true/false"
+            merged[k] = v
         elif k == "depth_budgets":
             if not isinstance(v, dict):
                 return {}, "depth_budgets must be an object"

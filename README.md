@@ -61,6 +61,28 @@ A decision is just:
     {"action": "...", "why": "...", "confidence": 0.0-1.0,
      "done": false, "blocked": false}
 
+## Run as a DSH plugin
+
+That Guy also lives inside [DSH](https://github.com/deepseek-ai/deepseek-harness)
+as a plugin (`dsh-plugin/`, package `that-guy-dsh-plugin`): one agent tool,
+`that_guy_decide`, that any dsh profile can call to route a next-action
+decision through the same d1 system-1 core (d1-2B primary, d1-omni escalation,
+llama-swap `/v1/systemone` typed choices, native-probability confidence,
+blocked-on-low-confidence).
+
+    # install into a profile (link: to this repo; the plugin carries its own
+    # dependency closure — run `pnpm install` inside dsh-plugin/ after cloning)
+    dsh plugin --profile headless add link:C:/Users/aaron/Desktop/dev/that_guy/dsh-plugin
+
+    # apply the wiring overlay (also restates every config field)
+    dsh headless --patch C:/Users/aaron/.dsh/that-guy.patch.yml "your task"
+
+Row config lives under `id: that-guy` — `baseUrl`, `model`, `escalate`,
+`minConf`, `passes`, `timeoutMs` (a patch replaces the whole config block, so
+restate every field you keep). Remove with
+`dsh plugin --profile headless remove that-guy-dsh-plugin` (plus drop any
+overlay rows you added by hand).
+
 ## Lineage
 
 One That Guy. Merged 2026-12-11 from two half-guys: the Python goal loop

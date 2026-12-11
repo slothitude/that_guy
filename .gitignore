@@ -1,3 +1,4 @@
 state.json
 __pycache__/
 *.pyc
+dsh-plugin/node_modules/

@@ -158,7 +158,7 @@ def decide(ctx: dict, model: str | None = None,
     primary = model or os.environ.get("THAT_GUY_D1_MODEL", "d1-omni")
     alt = (escalate if escalate is not None
            else os.environ.get("THAT_GUY_D1_ESCALATE", ""))
-    floor = float(os.environ.get("THAT_GUY_D1_MIN_CONF", "0.6"))
+    floor = float(os.environ.get("THAT_GUY_D1_MIN_CONF", "0.52"))  # owner 12-11: 50%+-2
     passes = max(1, int(os.environ.get("THAT_GUY_D1_PASSES", "2")))
 
     best = None

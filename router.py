@@ -49,7 +49,11 @@ LANE_MIN_CONF = float(os.environ.get("THAT_GUY_ROUTE_MIN_CONF", "0.7"))
 POST_MIN_CONF = float(os.environ.get("THAT_GUY_POST_MIN_CONF", "0.6"))
 ROUTE_PASSES = max(1, int(os.environ.get("THAT_GUY_ROUTE_PASSES", "2")))
 POST_CONFIRM = os.environ.get("THAT_GUY_POST_CONFIRM", "1") not in ("0", "false")
-MODEL_SYS1 = os.environ.get("THAT_GUY_D1_MODEL", "d1-2B")
+# d1-2B RETIRED (owner 12-11): the decider role is played by the hermes
+# lineage itself — few-shot decision prompt, no-think — until the
+# fine-tuned D1 adapter exists (one lineage, two roles). Confidence is
+# model-typed for now; the systemone gates return when the adapter lands.
+MODEL_SYS1 = os.environ.get("THAT_GUY_DECIDER_MODEL", "hermes-4b")
 
 
 def _base() -> str:
@@ -74,9 +78,82 @@ def _post(path: str, payload: dict, timeout: int = TIMEOUT) -> dict:
 
 def systemone(state: str, questions: dict, model: str = MODEL_SYS1,
               timeout: int = TIMEOUT) -> dict:
-    res = _post("/systemone", {"model": model, "state": state,
-                               "questions": questions}, timeout=timeout)
-    return res.get("answers") or {}
+    """RETIRED with d1-2B — kept only as a shim. Decisions now come from
+    decide_json(): the decider model over chat, few-shot, no-think."""
+    return decide_json(state, questions)
+
+
+DECIDER_SYSTEM = (
+    "You are D1, a decision core. You get a STATE and named QUESTIONS, each "
+    "with allowed criteria. Judge strictly from the state alone. Reply with "
+    'ONLY JSON, nothing else:\n'
+    '{"decisions": {"<name>": {"pick": "<one criterion label>", '
+    '"confidence": 0.0-1.0}}}\n'
+    "Every question must appear. pick MUST be one of its exact criteria "
+    "labels.\n"
+    "EXAMPLE\nQUESTIONS:\nship: is the build ready to ship? criteria: "
+    "[hold, ship]\nSTATE: tests 4/4 green, changelog written, artefacts "
+    'uploaded.\nOUTPUT: {"decisions": {"ship": {"pick": "ship", '
+    '"confidence": 0.9}}}'
+)
+
+
+def _chat(model: str, messages: list, max_tokens: int = 500,
+          timeout: int = TIMEOUT) -> dict:
+    body = {"model": model, "messages": messages, "temperature": 0.1,
+            "max_tokens": max_tokens, "stream": False,
+            "chat_template_kwargs": {"enable_thinking": False}}
+    req = urllib.request.Request(_base() + "/chat/completions",
+                                 data=json.dumps(body).encode(),
+                                 headers=_headers())
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def decide_json(state: str, questions: dict,
+                timeout: int = TIMEOUT) -> dict:
+    """The decision core: one chat call to the decider model (few-shot,
+    no-think) answering ALL named questions at once. Returns the same
+    answer shape the old systemone lane produced — {name: {score,
+    confidence}} with score = criteria index — so every call site stays
+    untouched. Transport errors raise; call sites own their fallbacks."""
+    qlines = []
+    for name, q in questions.items():
+        crit = q.get("criteria")
+        label = q.get("instructions") or q.get("question") or ""
+        qlines.append(f"{name}: {label} criteria: {crit}")
+    user = ("QUESTIONS:\n" + "\n".join(qlines)
+            + "\n\nSTATE:\n" + str(state)[:1500] + "\n\nOUTPUT:")
+    last_err = None
+    for attempt in range(2):  # one honest retry on transport failure
+        try:
+            raw = _chat(MODEL_SYS1, [
+                {"role": "system", "content": DECIDER_SYSTEM},
+                {"role": "user", "content": user}], timeout=timeout
+            ).get("choices", [{}])[0].get("message", {}).get("content") or ""
+            break
+        except Exception as e:
+            last_err = e
+            if attempt == 0:
+                time.sleep(1)
+            else:
+                raise
+    try:
+        parsed = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
+        decisions = parsed.get("decisions") or {}
+    except Exception:
+        return {}
+    answers = {}
+    for name, q in questions.items():
+        crit = q.get("criteria") or []
+        d = (decisions.get(name) or {})
+        pick = d.get("pick")
+        conf = d.get("confidence")
+        answers[name] = {"score": crit.index(pick) if pick in crit else None,
+                         "confidence": (max(0.0, min(1.0, float(conf)))
+                                        if isinstance(conf, (int, float))
+                                        else None)}
+    return answers
 
 
 def _verdict(ans: dict, levels: list[str]) -> dict:
@@ -116,7 +193,7 @@ def pre_route(ask: str, memory: list[str] | None = None) -> dict:
     best = None
     for i in range(ROUTE_PASSES):
         try:
-            ans = systemone(
+            ans = decide_json(
                 state,
                 {"lane": {
                     "instructions": "Is this ask fundamentally about code - writing, "
@@ -151,7 +228,7 @@ def pre_route(ask: str, memory: list[str] | None = None) -> dict:
 # ------------------------------------------------------------------ post ----
 
 def _ask_verify(ask: str, answer: str) -> tuple[dict, dict]:
-    ans = systemone(
+    ans = decide_json(
         "A reply was produced for an ask. Judge the REPLY against THE ASK. "
         "THE ASK: " + str(ask)[:400] + "\nTHE REPLY: " + str(answer)[:900],
         {"on_ask": {

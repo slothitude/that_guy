@@ -71,6 +71,8 @@ def load_backends() -> dict:
     """Every backends/*.py (not starting with _) defining decide(ctx) -> dict."""
     found = {}
     if BACKENDS_DIR.is_dir():
+        if str(BACKENDS_DIR) not in sys.path:  # let backends import siblings
+            sys.path.insert(0, str(BACKENDS_DIR))
         for path in sorted(BACKENDS_DIR.glob("*.py")):
             if path.name.startswith("_"):
                 continue
@@ -99,19 +101,25 @@ def llm_up() -> bool:
 
 
 def valid(d: dict) -> dict:
+    conf = d.get("confidence")
     return {
         "action": str(d.get("action") or "").strip()[:300],
         "why": str(d.get("why") or "").strip()[:400],
         "done": bool(d.get("done")),
         "blocked": bool(d.get("blocked")),
         "from_queue": bool(d.get("from_queue")),
+        "confidence": (max(0.0, min(1.0, float(conf)))
+                       if isinstance(conf, (int, float)) else None),
+        "escalated": bool(d.get("escalated")),
+        "low_confidence": bool(d.get("low_confidence")),
     }
 
 
 def decide_with(backend_name: str, ctx: dict) -> tuple[str, dict]:
     backends = load_backends()
     if backend_name == "auto":
-        order = ["llm", "rules"] if llm_up() else ["rules"]
+        # system-1 d1 first; deterministic rules are the only fallback
+        order = ["d1", "rules"] if llm_up() else ["rules"]
     elif backend_name in backends:
         order = [backend_name]
     else:
@@ -148,7 +156,7 @@ def one_decision(st: dict, backend_name: str) -> dict:
         st["queue"].pop(0)
     st["history"].append({"n": len(st["history"]) + 1, "action": d["action"],
                           "why": d["why"], "source": source, "outcome": TOLD,
-                          "at": now()})
+                          "confidence": d.get("confidence"), "at": now()})
     if d["done"]:
         st["status"] = "done"
     elif d["blocked"]:
@@ -158,7 +166,14 @@ def one_decision(st: dict, backend_name: str) -> dict:
     say(f"  -> {d['action']}")
     if d["why"]:
         mutter(f"     why: {d['why']}")
-    mutter(f"     [brain: {source}]  [Enter]=done  s=skip  b=blocked  q=quit")
+    conf = d.get("confidence")
+    brain = f"brain: {source}" + (f" - conf {conf:.2f}" if conf is not None else "")
+    if d.get("escalated"):
+        mutter("     (escalated from a lower-confidence answer)")
+    mutter(f"     [{brain}]  [Enter]=done  s=skip  b=blocked  q=quit")
+    if d.get("low_confidence"):
+        say(f"THAT GUY isn't sure ({conf:.2f} under his floor) - he's calling "
+            f"it blocked. Narrow the goal or add notes (that_guy add \"...\").")
     return d
 
 
@@ -235,7 +250,8 @@ def main() -> None:
     p.add_argument("--new", action="store_true",
                    help="abandon any active goal and start fresh")
     p.add_argument("--backend", default="auto",
-                   help="auto | llm | rules | any backends/*.py stem (default: auto)")
+                   help="auto | d1 | d1_omni | llm | rules | any backends/*.py stem "
+                        "(default: auto = d1-2B, escalate d1-omni, fallback rules)")
     p.add_argument("--once", action="store_true",
                    help="one decision, then exit (no interactive loop)")
     args = p.parse_args()

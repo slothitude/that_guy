@@ -438,11 +438,12 @@ CHAT_PAGE = r"""<!doctype html>
   .input-hint { text-align: center; font-size: 12px; color: var(--text-muted); margin-top: 10px; }
   #ov { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: center; justify-content: center; z-index: 100; }
   #ov.open { display: flex; }
-  #panel { background: #1a1d22; border: 1px solid #2a2e35; border-radius: 14px; width: min(760px, 92vw); height: min(560px, 90vh); display: flex; flex-direction: column; padding: 16px; gap: 10px; }
-  #panel .row { display: flex; gap: 8px; align-items: center; }
+  #panel { background: #1a1d22; border: 1px solid #2a2e35; border-radius: 14px; width: min(860px, 94vw); height: min(620px, 92vh); display: flex; flex-direction: column; padding: 14px; gap: 10px; }
+  #panel .tabrow { display: flex; flex-wrap: wrap; gap: 6px; }
+  #panel .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   #panel textarea { flex: 1; background: #14161a; color: #e8e6e3; border: 1px solid #2a2e35; border-radius: 10px; font: 13px ui-monospace,monospace; padding: 10px; resize: none; }
-  #panel .key { width: 220px; background: #14161a; color: #e8e6e3; border: 1px solid #2a2e35; border-radius: 8px; padding: 6px 10px; font: 12px ui-monospace,monospace; }
-  #panel .tab { background: #1f2228; color: #8a8f98; border: 1px solid #2a2e35; padding: 5px 12px; border-radius: 8px; font-size: 12px; cursor: pointer; }
+  #panel .key { flex: 1; min-width: 140px; max-width: 260px; background: #14161a; color: #e8e6e3; border: 1px solid #2a2e35; border-radius: 8px; padding: 6px 10px; font: 12px ui-monospace,monospace; }
+  #panel .tab { background: #1f2228; color: #8a8f98; border: 1px solid #2a2e35; padding: 4px 9px; border-radius: 8px; font-size: 11px; cursor: pointer; }
   #panel .tab.on { color: #e8e6e3; border-color: #4a7fb5; }
   #edstat { color: #7fb069; font: 12px ui-monospace,monospace; }
   #docsbox { display:none; flex:1; overflow:auto; flex-direction:column; gap:8px; }
@@ -508,16 +509,18 @@ CHAT_PAGE = r"""<!doctype html>
   </div>
 </main>
 <div id="ov"><div id="panel">
-  <div class="row">
-    <button class="tab on" id="tab_lore">LORE (SOUL.md)</button>
-    <button class="tab" id="tab_prompts">PROMPTS (pre/post gates)</button>
-    <button class="tab" id="tab_mem">MEMORY (ledger)</button>
+  <div class="tabrow">
+    <button class="tab on" id="tab_lore">LORE</button>
+    <button class="tab" id="tab_prompts">PROMPTS</button>
+    <button class="tab" id="tab_mem">MEMORY</button>
     <button class="tab" id="tab_glossary">GLOSSARY</button>
     <button class="tab" id="tab_appx">APPENDICES</button>
     <button class="tab" id="tab_idx">INDEX</button>
-    <button class="tab" id="tab_docs">DOCS (knowledge)</button>
-    <span style="flex:1"></span>
+    <button class="tab" id="tab_docs">DOCS</button>
+  </div>
+  <div class="row">
     <input class="key" id="edkey" type="password" placeholder="control key (if set)">
+    <span style="flex:1"></span>
     <button id="edload">Load</button><button id="edsave">Save</button>
     <button id="close">x</button>
   </div>

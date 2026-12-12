@@ -252,7 +252,9 @@ def pre_route(ask: str, memory: list[str] | None = None) -> dict:
                         "web_instructions",
                         "Does answering this ask need CURRENT web information "
                         "(news, prices, releases, recent events, scores) that "
-                        "a local brain cannot know? Judge the ask alone."),
+                        "a local brain cannot know? Judge the ask alone. "
+                        "Simple date/time questions do NOT need the web - the "
+                        "system clock already provides those."),
                     "type": "score", "criteria": ["local-ok", "needs-web"]}})
         except Exception as e:
             if i == 0:

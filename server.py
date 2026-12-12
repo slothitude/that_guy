@@ -1002,6 +1002,17 @@ def handle_chat(payload: dict, emit=None) -> dict:
     t0 = time.time()
     _counters["requests"] += 1
 
+    # DATE-TIME AWARENESS (owner 12-12): "today" and "now" mean the house
+    # clock, injected fresh on every ask.
+    try:
+        now_line = time.strftime("%A, %d %B %Y, %H:%M") + " Australia/Brisbane time"
+        messages = [{"role": "system", "content":
+                     "CURRENT DATE/TIME: " + now_line
+                     + ". Words like 'today', 'now' and 'this week' refer to this."
+                     }] + messages
+    except Exception:
+        pass
+
     # THE GLOSSARY + APPENDICES (owner 12-12): house vocabulary rides with
     # every ask; an appendix matching the ask attaches as reference.
     try:
@@ -1477,6 +1488,9 @@ def grounded_answer(query: str, emit=None) -> tuple:
     except Exception:
         gtxt = ""
     gloss_block = ("THE GLOSSARY (house vocabulary):\n" + gtxt + "\n") if gtxt else ""
+    now_line = ("CURRENT DATE/TIME: "
+                + time.strftime("%A, %d %B %Y, %H:%M")
+                + " Australia/Brisbane time.\n")
     try:
         aps = json.load(open(APPENDIX_PATH, encoding="utf-8")).get("appendices", [])
         scored = memory.bm25_scores(query, [
@@ -1494,7 +1508,7 @@ def grounded_answer(query: str, emit=None) -> tuple:
            "the user's question FROM THAT EVIDENCE ONLY, citing sources "
            "inline as [1] [2]. If the evidence does not cover the question, "
            "say so plainly — never invent, never emit function calls. "
-           + gloss_block + apx_block + mem_block +
+           + now_line + gloss_block + apx_block + mem_block +
            "EVIDENCE:\n" + ctx[:8000] + "\n\n"
            "SOURCES:\n" + json.dumps(sources, ensure_ascii=False))
     reply = upstream_chat(router.BRAINS[0] if hasattr(router, "BRAINS") else

@@ -321,6 +321,84 @@ def recall_memory(query: str, limit: int = 8) -> list[str]:
 
 # ------------------------------------------------------------ routing ----
 
+CHAT_PAGE = r"""<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>That Guy</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; background:#14161a; color:#e8e6e3; font:15px/1.5 ui-sans-serif,system-ui,sans-serif; display:flex; flex-direction:column; height:100vh; }
+  header { padding:14px 20px; border-bottom:1px solid #26292f; display:flex; gap:10px; align-items:baseline; }
+  header h1 { font-size:16px; margin:0; letter-spacing:.5px; }
+  header .sub { color:#8a8f98; font-size:12px; }
+  #log { flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:14px; }
+  .msg { max-width:78%; padding:10px 14px; border-radius:12px; white-space:pre-wrap; }
+  .you { align-self:flex-end; background:#2d4a6b; }
+  .guy { align-self:flex-start; background:#1f2228; border:1px solid #2a2e35; }
+  #stage { padding:6px 20px; color:#7fb069; font:12px ui-monospace,monospace; min-height:18px; }
+  #strip { padding:14px 20px; border-top:1px solid #26292f; display:flex; gap:10px; }
+  #ask { flex:1; background:#1a1d22; border:1px solid #2a2e35; color:#e8e6e3; border-radius:10px; padding:10px 14px; font:inherit; }
+  #ask:focus { outline:1px solid #4a7fb5; }
+  button { background:#2d4a6b; color:#fff; border:0; border-radius:10px; padding:10px 18px; font:inherit; cursor:pointer; }
+  button:disabled { opacity:.5; }
+</style></head>
+<body>
+<header><h1>That Guy</h1><span class="sub">GSCL pre/post harness &middot; minicpm5 / qwen4 &middot; :8186</span></header>
+<div id="log"></div>
+<div id="stage"></div>
+<div id="strip"><input id="ask" placeholder="Ask the sheriff&hellip;" autocomplete="off"><button id="send">Send</button></div>
+<script>
+const LABEL = {pre_route:"deciding", brain_call:"dispatching to the brain", no_think:"system-1 lane (no-think)",
+  heartbeat:"working", brain_done:"brain done", retry:"retrying (doubled budget, no-think)", brain_reply:"draft in hand",
+  fanout:"fanout", fanout_attempt:"fanout attempt", fanout_verify:"verifying attempts", post_verify:"verifying",
+  escalate:"escalating", ship:"shipping", pinned:"pinned brain", passthrough:"routing off", no_route:"routing"};
+const log = document.getElementById("log"), ask = document.getElementById("ask"),
+      send = document.getElementById("send"), stage = document.getElementById("stage");
+function add(cls, text) { const d = document.createElement("div"); d.className = "msg " + cls;
+  d.textContent = text; log.appendChild(d); log.scrollTop = log.scrollHeight; return d; }
+async function go() {
+  const q = ask.value.trim(); if (!q || send.disabled) return;
+  ask.value = ""; send.disabled = true;
+  add("you", q);
+  const guy = add("guy", "");
+  stage.textContent = "waking the sheriff";
+  try {
+    const r = await fetch("/v1/chat/completions", {method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({model:"that-guy", stream:true,
+        messages:[{role:"user", content:q}]})});
+    const rd = r.body.getReader(), dec = new TextDecoder();
+    let buf = "", ans = "";
+    for (;;) {
+      const {done, value} = await rd.read(); if (done) break;
+      buf += dec.decode(value, {stream:true});
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (line.startsWith(": that-guy ")) {
+          try { const st = JSON.parse(line.slice(11));
+            const label = LABEL[st.stage] || st.stage;
+            const extra = st.brain ? " (" + st.brain + (st.secs ? " " + st.secs + "s" : "") + ")" : "";
+            stage.textContent = label + extra;
+          } catch (e) {}
+        } else if (line.startsWith("data: ") && line !== "data: [DONE]") {
+          try { const d = JSON.parse(line.slice(6));
+            const t = ((d.choices || [{}])[0].delta || {}).content || "";
+            if (t) { ans += t; guy.textContent = ans; log.scrollTop = log.scrollHeight; }
+          } catch (e) {}
+        }
+      }
+    }
+    if (!ans) guy.textContent = "(silence - check the endpoint log)";
+  } catch (e) { guy.textContent = "error: " + e; }
+  stage.textContent = ""; send.disabled = false; ask.focus();
+}
+send.onclick = go;
+ask.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+ask.focus();
+</script></body></html>
+"""
+
 def upstream_chat(model: str, messages: list, max_tokens: int,
                   timeout: int = 600, payload: dict | None = None) -> dict:
     body = {"model": model, "messages": messages, "temperature": 0.2,
@@ -719,7 +797,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
-        if path in ("/health", "/v1/health"):
+        if path in ("/", "/chat"):
+            body = CHAT_PAGE.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif path in ("/health", "/v1/health"):
             self._send(200, {"ok": True, "service": "that-guy",
                              "upstream": UPSTREAM})
         elif path in ("/v1/models", "/models"):
@@ -848,6 +933,8 @@ class Handler(BaseHTTPRequestHandler):
                                 parts.append(f"depth={depth['level']}")
                             if stage.get("brain"):
                                 parts.append(f"brain={stage['brain']}")
+                            if not parts:
+                                return "<routing>reading the ask</routing>\n"
                             return "<deciding>" + ", ".join(parts) + "</deciding>\n"
                         if s in ("post_verify", "fanout_verify"):
                             return (f"<routing>verify: ship={stage.get('ship')} "
@@ -867,27 +954,37 @@ class Handler(BaseHTTPRequestHandler):
                             f"{k}={v}" for k, v in stage.items()
                             if k != "stage") + f" [{s}]</routing>\n"
 
+                    verbose = bool(payload.get("that_guy_verbose"))
+                    _sse_lock = threading.Lock()
+
                     def emit(stage: dict) -> None:
                         # THAT GUY's visible thinking (owner 12-11, the
-                        # deepseek moment): stages stream as reasoning deltas
-                        # wrapped in <deciding>/<routing> — reasoning-aware
-                        # clients show the d1 loop live; the answer lands
-                        # clean in content. SSE comments ride along for curl
-                        # humans.
+                        # deepseek moment). SILENCE CONTRACT (owner 12-12:
+                        # "major rethink" - tag soup in chat): stages ALWAYS
+                        # ride as SSE comments (invisible to OpenAI clients,
+                        # rendered by the / page); reasoning deltas only when
+                        # the caller opts in with that_guy_verbose:true
+                        # (Hermes runs verbose). The answer lands clean in
+                        # content, once, at the end. Lock: heartbeats emit
+                        # from their own thread while the main thread emits
+                        # stage frames.
                         try:
                             line = stage_text(stage)
-                            self.wfile.write(b": that-guy "
-                                             + json.dumps(stage,
-                                                          ensure_ascii=False)
-                                             .encode() + b"\n\n")
-                            self.wfile.write(self._sse_frame(
-                                {"id": rid, "object": "chat.completion.chunk",
-                                 "created": created,
-                                 "model": payload.get("model") or VIRTUAL,
-                                 "choices": [{"index": 0, "delta": {
-                                     "reasoning_content": line},
-                                     "finish_reason": None}]}))
-                            self.wfile.flush()
+                            with _sse_lock:
+                                self.wfile.write(b": that-guy "
+                                                 + json.dumps(stage,
+                                                              ensure_ascii=False)
+                                                 .encode() + b"\n\n")
+                                if verbose:
+                                    self.wfile.write(self._sse_frame(
+                                        {"id": rid,
+                                         "object": "chat.completion.chunk",
+                                         "created": created,
+                                         "model": payload.get("model") or VIRTUAL,
+                                         "choices": [{"index": 0, "delta": {
+                                             "reasoning_content": line},
+                                             "finish_reason": None}]}))
+                                self.wfile.flush()
                         except Exception:
                             pass
 

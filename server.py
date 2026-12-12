@@ -326,140 +326,410 @@ import os as _os
 BASE = _os.path.dirname(_os.path.abspath(__file__))
 
 CHAT_PAGE = r"""<!doctype html>
-<html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>That Guy</title>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>That Guy — Kevin/Karen</title>
 <style>
-  :root { color-scheme: dark; }
-  body { margin:0; background:#14161a; color:#e8e6e3; font:15px/1.5 ui-sans-serif,system-ui,sans-serif; display:flex; flex-direction:column; height:100vh; }
-  header { padding:14px 20px; border-bottom:1px solid #26292f; display:flex; gap:10px; align-items:baseline; }
-  header h1 { font-size:16px; margin:0; letter-spacing:.5px; }
-  header .sub { color:#8a8f98; font-size:12px; }
-  #log { flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:14px; }
-  .msg { max-width:78%; padding:10px 14px; border-radius:12px; white-space:pre-wrap; }
-  .you { align-self:flex-end; background:#2d4a6b; }
-  .guy { align-self:flex-start; background:#1f2228; border:1px solid #2a2e35; }
-  #stage { padding:6px 20px; color:#7fb069; font:12px ui-monospace,monospace; min-height:18px; }
-  #strip { padding:14px 20px; border-top:1px solid #26292f; display:flex; gap:10px; }
-  #ask { flex:1; background:#1a1d22; border:1px solid #2a2e35; color:#e8e6e3; border-radius:10px; padding:10px 14px; font:inherit; }
-  #ask:focus { outline:1px solid #4a7fb5; }
-  button { background:#2d4a6b; color:#fff; border:0; border-radius:10px; padding:10px 18px; font:inherit; cursor:pointer; }
-  button:disabled { opacity:.5; }
-  #edit { margin-left:auto; background:#1f2228; color:#8a8f98; border:1px solid #2a2e35; padding:4px 10px; font-size:12px; border-radius:8px; }
-  #edit:hover { color:#e8e6e3; }
-  #ov { position:fixed; inset:0; background:rgba(0,0,0,.55); display:none;
-        align-items:center; justify-content:center; }
-  #ov.open { display:flex; }
-  #panel { background:#1a1d22; border:1px solid #2a2e35; border-radius:14px;
-           width:min(760px, 92vw); height:min(560px, 90vh); display:flex;
-           flex-direction:column; padding:16px; gap:10px; }
-  #panel .row { display:flex; gap:8px; align-items:center; }
-  #panel textarea { flex:1; background:#14161a; color:#e8e6e3;
-                    border:1px solid #2a2e35; border-radius:10px;
-                    font:13px ui-monospace,monospace; padding:10px; resize:none; }
-  #panel .key { width:220px; background:#14161a; color:#e8e6e3;
-                border:1px solid #2a2e35; border-radius:8px; padding:6px 10px;
-                font:12px ui-monospace,monospace; }
-  #panel .tab { background:#1f2228; color:#8a8f98; border:1px solid #2a2e35;
-                padding:5px 12px; border-radius:8px; font-size:12px; cursor:pointer; }
-  #panel .tab.on { color:#e8e6e3; border-color:#4a7fb5; }
-  #edstat { color:#7fb069; font:12px ui-monospace,monospace; min-width:150px; }
-</style></head>
+  :root {
+    --bg-main: #212121;
+    --bg-sidebar: #171717;
+    --bg-input: #2f2f2f;
+    --bg-hover: #2a2a2a;
+    --bg-user-msg: #2f2f2f;
+    --text-primary: #ececec;
+    --text-secondary: #b4b4b4;
+    --text-muted: #929292;
+    --border: #3e3e3e;
+    --accent: #ffffff;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: var(--bg-main);
+    color: var(--text-primary);
+    display: flex;
+  }
+  .sidebar {
+    width: 260px; min-width: 260px;
+    background: var(--bg-sidebar);
+    display: flex; flex-direction: column;
+    padding: 10px;
+    transition: margin-left 0.25s ease;
+  }
+  .sidebar.collapsed { margin-left: -260px; }
+  .sidebar-top { display: flex; align-items: center; justify-content: space-between; padding: 4px 2px 12px 2px; }
+  .icon-btn { background: none; border: none; color: var(--text-secondary); cursor: pointer; padding: 8px; border-radius: 8px; display: flex; align-items: center; justify-content: center; transition: background 0.15s; }
+  .icon-btn:hover { background: var(--bg-hover); }
+  .new-chat-btn { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; border: none; background: transparent; color: var(--text-primary); font-size: 14px; cursor: pointer; width: 100%; transition: background 0.15s; }
+  .new-chat-btn:hover { background: var(--bg-hover); }
+  .nav-section-label { font-size: 12px; color: var(--text-muted); padding: 14px 12px 6px 12px; font-weight: 500; }
+  .chat-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+  .chat-list::-webkit-scrollbar { width: 6px; }
+  .chat-list::-webkit-scrollbar-thumb { background: #3e3e3e; border-radius: 3px; }
+  .chat-item { padding: 9px 12px; border-radius: 10px; font-size: 14px; color: var(--text-primary); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background 0.15s; }
+  .chat-item:hover { background: var(--bg-hover); }
+  .chat-item.active { background: #333; }
+  .sidebar-footer { border-top: 1px solid #2a2a2a; padding: 10px 4px 4px 4px; display: flex; align-items: center; gap: 10px; }
+  .avatar { width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, #b5893a, #7c5a20); display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; color: #fff; flex-shrink: 0; }
+  .user-info { font-size: 14px; overflow: hidden; min-width: 0; }
+  .user-info .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .user-info .plan { font-size: 12px; color: var(--text-muted); }
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; flex-shrink: 0; }
+  .topbar-left { display: flex; align-items: center; gap: 8px; }
+  .model-selector { display: flex; align-items: baseline; gap: 8px; font-size: 16px; font-weight: 500; color: var(--text-primary); padding: 8px 10px; border-radius: 10px; }
+  .model-selector .sub { font-size: 12px; color: var(--text-muted); font-weight: 400; }
+  .verbose-btn { font-size: 13px; color: var(--text-secondary); border: 1px solid var(--border); background: none; padding: 6px 14px; border-radius: 999px; cursor: pointer; transition: background 0.15s; }
+  .verbose-btn:hover { background: var(--bg-hover); }
+  .verbose-btn.on { color: var(--text-primary); border-color: #7fb069; }
+  .chat-container { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
+  .chat-container::-webkit-scrollbar { width: 8px; }
+  .chat-container::-webkit-scrollbar-thumb { background: #3e3e3e; border-radius: 4px; }
+  .messages { width: 100%; max-width: 760px; margin: 0 auto; padding: 24px 24px 40px 24px; display: flex; flex-direction: column; gap: 24px; }
+  .welcome { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+  .welcome h1 { font-size: 28px; font-weight: 600; margin-bottom: 8px; }
+  .welcome p { color: var(--text-secondary); font-size: 15px; }
+  .msg { display: flex; gap: 14px; max-width: 100%; animation: fadeIn 0.25s ease; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  .msg.user { justify-content: flex-end; }
+  .msg.user .bubble { background: var(--bg-user-msg); padding: 10px 18px; border-radius: 20px; max-width: 75%; font-size: 15px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+  .msg.assistant { align-items: flex-start; }
+  .assistant-avatar { width: 30px; height: 30px; border-radius: 50%; border: 1.5px solid var(--text-secondary); display: flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 2px; font-size: 12px; font-weight: 700; color: var(--text-secondary); }
+  .msg.assistant .content { font-size: 15px; line-height: 1.7; padding-top: 3px; white-space: pre-wrap; word-break: break-word; }
+  .stage-line { font: 12px ui-monospace, monospace; color: var(--text-muted); padding: 2px 0 6px 0; }
+  .typing-dots { display: inline-flex; gap: 4px; padding: 8px 0; }
+  .typing-dots span { width: 7px; height: 7px; border-radius: 50%; background: var(--text-secondary); animation: bounce 1.2s infinite; }
+  .typing-dots span:nth-child(2) { animation-delay: 0.15s; }
+  .typing-dots span:nth-child(3) { animation-delay: 0.3s; }
+  @keyframes bounce { 0%, 60%, 100% { transform: none; opacity: 0.4; } 30% { transform: translateY(-5px); opacity: 1; } }
+  .cursor-blink::after { content: "▍"; animation: blink 0.9s step-end infinite; color: var(--text-secondary); }
+  @keyframes blink { 50% { opacity: 0; } }
+  .input-area { width: 100%; max-width: 760px; margin: 0 auto; padding: 0 24px 18px 24px; flex-shrink: 0; }
+  .input-box { background: var(--bg-input); border-radius: 26px; padding: 10px 12px 10px 20px; display: flex; align-items: flex-end; gap: 10px; border: 1px solid transparent; transition: border-color 0.15s; }
+  .input-box:focus-within { border-color: #555; }
+  .input-box textarea { flex: 1; background: none; border: none; outline: none; color: var(--text-primary); font-family: inherit; font-size: 15px; line-height: 1.5; resize: none; max-height: 200px; padding: 6px 0; }
+  .input-box textarea::placeholder { color: var(--text-muted); }
+  .send-btn { width: 34px; height: 34px; border-radius: 50%; border: none; background: var(--accent); color: #000; cursor: pointer; display: flex; align-items: center; justify-content: center; flex-shrink: 0; transition: opacity 0.15s, transform 0.1s; }
+  .send-btn:disabled { opacity: 0.25; cursor: default; }
+  .send-btn:not(:disabled):hover { transform: scale(1.05); }
+  .input-hint { text-align: center; font-size: 12px; color: var(--text-muted); margin-top: 10px; }
+  #ov { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: center; justify-content: center; z-index: 100; }
+  #ov.open { display: flex; }
+  #panel { background: #1a1d22; border: 1px solid #2a2e35; border-radius: 14px; width: min(760px, 92vw); height: min(560px, 90vh); display: flex; flex-direction: column; padding: 16px; gap: 10px; }
+  #panel .row { display: flex; gap: 8px; align-items: center; }
+  #panel textarea { flex: 1; background: #14161a; color: #e8e6e3; border: 1px solid #2a2e35; border-radius: 10px; font: 13px ui-monospace,monospace; padding: 10px; resize: none; }
+  #panel .key { width: 220px; background: #14161a; color: #e8e6e3; border: 1px solid #2a2e35; border-radius: 8px; padding: 6px 10px; font: 12px ui-monospace,monospace; }
+  #panel .tab { background: #1f2228; color: #8a8f98; border: 1px solid #2a2e35; padding: 5px 12px; border-radius: 8px; font-size: 12px; cursor: pointer; }
+  #panel .tab.on { color: #e8e6e3; border-color: #4a7fb5; }
+  #edstat { color: #7fb069; font: 12px ui-monospace,monospace; }
+  #docsbox { display:none; flex:1; overflow:auto; flex-direction:column; gap:8px; }
+  #dres { flex:1; overflow:auto; font:12px ui-monospace,monospace; color:#8a8f98; white-space:pre-wrap; }
+  @media (max-width: 720px) {
+    .sidebar { position: fixed; z-index: 50; height: 100%; box-shadow: 4px 0 24px rgba(0,0,0,0.4); }
+    .sidebar.collapsed { box-shadow: none; }
+  }
+</style>
+</head>
 <body>
-<header><h1>That Guy</h1><span class="sub">Kevin/Karen harness &middot; GSCL &middot; minicpm5/qwen4 &middot; skills: docs &middot; web &middot; researcher &middot; news</span><button id="edit" title="edit the sheriff's own lore and decision gates">lore &amp; prompts</button></header>
+<aside class="sidebar" id="sidebar">
+  <div class="sidebar-top">
+    <button class="icon-btn" onclick="toggleSidebar()" title="Close sidebar">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+    </button>
+    <button class="icon-btn" onclick="newChat()" title="New chat">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+    </button>
+  </div>
+  <button class="new-chat-btn" onclick="newChat()">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+    New chat
+  </button>
+  <div class="nav-section-label">Chats</div>
+  <div class="chat-list" id="chatList"></div>
+  <div class="sidebar-footer">
+    <div class="avatar">TG</div>
+    <div class="user-info" style="flex:1">
+      <div class="name">That Guy</div>
+      <div class="plan">Kevin/Karen harness</div>
+    </div>
+    <button class="icon-btn" id="edit" title="lore, prompts &amp; memory">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+    </button>
+  </div>
+</aside>
+<main class="main">
+  <div class="topbar">
+    <div class="topbar-left">
+      <button class="icon-btn" id="openSidebarBtn" onclick="toggleSidebar()" title="Open sidebar" style="display:none">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+      </button>
+      <div class="model-selector">That Guy <span class="sub">Kevin/Karen &middot; minicpm5/qwen4 &middot; 64k</span></div>
+    </div>
+    <button class="verbose-btn" id="verboseBtn" onclick="toggleVerbose()" title="show Kevin/Karen's stage stream as reasoning">verbose</button>
+  </div>
+  <div class="chat-container" id="chatContainer">
+    <div class="welcome" id="welcome">
+      <h1>What can I help with?</h1>
+      <p>That Guy — GSCL pre/post harness. minicpm5 + qwen4 behind the sheriff, 64k ctx, no cloud.</p>
+    </div>
+    <div class="messages" id="messages" style="display:none"></div>
+  </div>
+  <div class="input-area">
+    <div class="input-box">
+      <textarea id="input" rows="1" placeholder="Message That Guy...   (!search / !read / !research / !news)" oninput="autoResize(this); updateSend()" onkeydown="handleKey(event)"></textarea>
+      <button class="send-btn" id="sendBtn" disabled onclick="sendMessage()" title="Send">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+      </button>
+    </div>
+    <div class="input-hint">Kevin/Karen harness &middot; llama-swap on Lappy &middot; drop a .txt/.md/.pdf anywhere to teach him &middot; 64k ctx</div>
+  </div>
+</main>
 <div id="ov"><div id="panel">
-  <div class="row"><button class="tab on" id="tab_lore">LORE (SOUL.md)</button>
+  <div class="row">
+    <button class="tab on" id="tab_lore">LORE (SOUL.md)</button>
     <button class="tab" id="tab_prompts">PROMPTS (pre/post gates)</button>
-    <button class="tab" id="tab_mem">MEMORY (routing ledger)</button>
+    <button class="tab" id="tab_mem">MEMORY (ledger)</button>
     <button class="tab" id="tab_docs">DOCS (knowledge)</button>
     <span style="flex:1"></span>
     <input class="key" id="edkey" type="password" placeholder="control key (if set)">
     <button id="edload">Load</button><button id="edsave">Save</button>
-    <button id="close">x</button></div>
+    <button id="close">x</button>
+  </div>
   <textarea id="edtext" spellcheck="false"></textarea>
-  <div id="docsbox" style="display:none; flex:1; overflow:auto; display:flex; flex-direction:column; gap:8px;">
+  <div id="docsbox">
     <div class="row"><input class="key" id="dname" placeholder="doc name" style="flex:1">
-      <button id="dup">Upload &amp; chunk</button><button id="dnews">Pull AU news</button><button id="dreembed">Re-embed</button>
+      <button id="dup">Upload &amp; chunk</button><button id="dnews">Pull AU news</button>
+      <button id="dreembed">Re-embed</button>
       <span id="dstat" style="color:#7fb069;font:12px ui-monospace,monospace;"></span></div>
-    <textarea id="dtext" placeholder="paste document text here (or just drop a .txt/.md file anywhere on the page)" style="height:110px"></textarea>
+    <textarea id="dtext" placeholder="paste document text here (or drop a .txt/.md/.pdf anywhere on the page)" style="height:110px"></textarea>
     <div class="row"><input class="key" id="dq" placeholder="search the knowledge base" style="flex:1">
       <button id="dsearch">Search</button></div>
-    <div id="dres" style="flex:1; overflow:auto; font:12px ui-monospace,monospace; color:#8a8f98; white-space:pre-wrap;"></div>
+    <div id="dres"></div>
   </div>
-  <div class="row"><span id="edstat">the sheriff may rewrite his own lore and gates - edits land on the next decision</span></div>
+  <div class="row"><span id="edstat">the sheriff may rewrite his own lore, gates and memory - edits land on the next decision</span></div>
 </div></div>
-<div id="log"></div>
-<div id="stage"></div>
-<div id="strip"><input id="ask" placeholder="Ask the sheriff&hellip;" autocomplete="off"><button id="send">Send</button></div>
 <script>
-const LABEL = {pre_route:"deciding", brain_call:"dispatching to the brain", no_think:"system-1 lane (no-think)",
+// ---------- state ----------
+let chats = JSON.parse(localStorage.getItem("tg_chats") || "[]");
+let activeChatId = null;
+let isGenerating = false;
+let verbose = false;
+let tab = "lore";
+const MEM_LIMIT = 100;
+const edtext0 = document.getElementById("edtext");
+const docsbox = document.getElementById("docsbox");
+function persist() { localStorage.setItem("tg_chats", JSON.stringify(chats)); }
+
+// ---------- verbose toggle ----------
+const verboseBtn = document.getElementById("verboseBtn");
+function toggleVerbose() { verbose = !verbose; verboseBtn.classList.toggle("on", verbose); }
+
+// ---------- sidebar ----------
+function toggleSidebar() {
+  const sb = document.getElementById("sidebar");
+  const openBtn = document.getElementById("openSidebarBtn");
+  sb.classList.toggle("collapsed");
+  openBtn.style.display = sb.classList.contains("collapsed") ? "flex" : "none";
+}
+function renderChatList() {
+  const list = document.getElementById("chatList");
+  list.innerHTML = "";
+  chats.forEach(chat => {
+    const div = document.createElement("div");
+    div.className = "chat-item" + (chat.id === activeChatId ? " active" : "");
+    div.textContent = chat.title;
+    div.onclick = () => { activeChatId = chat.id; renderChatList(); renderMessages(); };
+    list.appendChild(div);
+  });
+}
+function newChat() {
+  activeChatId = null;
+  document.getElementById("welcome").style.display = "flex";
+  document.getElementById("messages").style.display = "none";
+  document.getElementById("messages").innerHTML = "";
+  renderChatList();
+  document.getElementById("input").focus();
+}
+function getActiveChat() { return chats.find(c => c.id === activeChatId); }
+
+// ---------- messages ----------
+function renderMessages() {
+  const chat = getActiveChat();
+  const msgs = document.getElementById("messages");
+  const welcome = document.getElementById("welcome");
+  if (!chat || chat.messages.length === 0) {
+    welcome.style.display = "flex";
+    msgs.style.display = "none";
+    msgs.innerHTML = "";
+    return;
+  }
+  welcome.style.display = "none";
+  msgs.style.display = "flex";
+  msgs.innerHTML = "";
+  chat.messages.forEach(m => {
+    if (m.role === "user") msgs.appendChild(userBubble(m.text));
+    else msgs.appendChild(assistantBubble(m.text));
+  });
+  scrollDown();
+}
+function userBubble(text) {
+  const div = document.createElement("div");
+  div.className = "msg user";
+  const b = document.createElement("div");
+  b.className = "bubble";
+  b.textContent = text;
+  div.appendChild(b);
+  return div;
+}
+function assistantBubble(text) {
+  const div = document.createElement("div");
+  div.className = "msg assistant";
+  div.innerHTML = `<div class="assistant-avatar">TG</div>
+    <div style="flex:1;min-width:0">
+      <div class="content"></div>
+    </div>`;
+  div.querySelector(".content").textContent = text || "";
+  return div;
+}
+
+// ---------- sending ----------
+function handleKey(e) {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+}
+function autoResize(el) {
+  el.style.height = "auto";
+  el.style.height = Math.min(el.scrollHeight, 200) + "px";
+}
+function updateSend() {
+  const val = document.getElementById("input").value.trim();
+  document.getElementById("sendBtn").disabled = !val || isGenerating;
+}
+const STAGE_LABEL = {pre_route:"deciding", brain_call:"dispatching to the brain", no_think:"system-1 lane (no-think)",
   heartbeat:"working", brain_done:"brain done", retry:"retrying (doubled budget, no-think)", brain_reply:"draft in hand",
   fanout:"fanout", fanout_attempt:"fanout attempt", fanout_verify:"verifying attempts", post_verify:"verifying",
-  escalate:"escalating", ship:"shipping", pinned:"pinned brain", passthrough:"routing off", no_route:"routing",
-  docs_recall:"reading his own knowledge", web_search:"searching the web",
-  web_read:"reading the page", research:"researching (reads the top pages)",
-  news_pull:"pulling AU news feeds",
+  escalate:"escalating", ship:"shipping", pinned:"pinned brain", passthrough:"routing off",
+  docs_recall:"reading his own knowledge", web_search:"searching the web", web_read:"reading the page",
+  research:"researching (reads the top pages)", news_pull:"pulling AU news feeds",
   memory_recall:"remembering past outcomes", research_goal:"goal set",
-  goal_check:"checking: is the goal met?"};
-const log = document.getElementById("log"), ask = document.getElementById("ask"),
-      send = document.getElementById("send"), stage = document.getElementById("stage");
-function add(cls, text) { const d = document.createElement("div"); d.className = "msg " + cls;
-  d.textContent = text; log.appendChild(d); log.scrollTop = log.scrollHeight; return d; }
-async function go() {
-  const q = ask.value.trim(); if (!q || send.disabled) return;
-  ask.value = ""; send.disabled = true;
-  add("you", q);
-  const guy = add("guy", "");
-  stage.textContent = "waking the sheriff";
+  goal_check:"checking: is the goal met?", leads_needed:"not enough - following leads",
+  evidence_ready:"evidence ready"};
+function sendMessage() {
+  const input = document.getElementById("input");
+  const text = input.value.trim();
+  if (!text || isGenerating) return;
+  if (!activeChatId) {
+    const chat = { id: Date.now(), title: text.length > 32 ? text.slice(0, 32) + "…" : text, messages: [] };
+    chats.unshift(chat);
+    activeChatId = chat.id;
+  }
+  const chat = getActiveChat();
+  chat.messages.push({ role: "user", text });
+  input.value = ""; input.style.height = "auto";
+  persist(); renderChatList(); renderMessages();
+  streamResponse(chat);
+}
+async function streamResponse(chat) {
+  isGenerating = true; updateSend();
+  const msgs = document.getElementById("messages");
+  const typing = document.createElement("div");
+  typing.className = "msg assistant";
+  typing.innerHTML = `<div class="assistant-avatar">TG</div>
+    <div><div class="typing-dots"><span></span><span></span><span></span></div>
+    <div class="stage-line"></div></div>`;
+  msgs.appendChild(typing);
+  const stageEl = typing.querySelector(".stage-line");
+  scrollDown();
+  const history = chat.messages.slice(-20).map(m => ({ role: m.role, content: m.text }));
+  let contentEl = null, content = null, full = "";
+  const ensureBubble = () => {
+    if (contentEl) return;
+    typing.remove();
+    contentEl = document.createElement("div");
+    contentEl.className = "msg assistant";
+    contentEl.innerHTML = `<div class="assistant-avatar">TG</div>
+      <div style="flex:1;min-width:0"><div class="stage-line"></div>
+      <div class="content cursor-blink"></div></div>`;
+    msgs.appendChild(contentEl);
+    content = contentEl.querySelector(".content");
+    stageEl.remove();
+  };
   try {
-    const r = await fetch("/v1/chat/completions", {method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({model:"that-guy", stream:true,
-        messages:[{role:"user", content:q}]})});
-    const rd = r.body.getReader(), dec = new TextDecoder();
-    let buf = "", ans = "";
+    const res = await fetch("/v1/chat/completions", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "that-guy", stream: true,
+        that_guy_verbose: verbose, messages: history })
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = "";
     for (;;) {
-      const {done, value} = await rd.read(); if (done) break;
-      buf += dec.decode(value, {stream:true});
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
       let i;
       while ((i = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
         if (line.startsWith(": that-guy ")) {
           try { const st = JSON.parse(line.slice(11));
-            const label = LABEL[st.stage] || st.stage;
+            const label = STAGE_LABEL[st.stage] || st.stage;
             const extra = st.brain ? " (" + st.brain + (st.secs ? " " + st.secs + "s" : "") + ")" : "";
-            stage.textContent = label + extra;
+            const t = typing.isConnected ? stageEl : (contentEl ? contentEl.querySelector(".stage-line") : null);
+            if (t) t.textContent = label + extra;
           } catch (e) {}
         } else if (line.startsWith("data: ") && line !== "data: [DONE]") {
-          try { const d = JSON.parse(line.slice(6));
-            const t = ((d.choices || [{}])[0].delta || {}).content || "";
-            if (t) { ans += t; guy.textContent = ans; log.scrollTop = log.scrollHeight; }
+          try { const j = JSON.parse(line.slice(6));
+            const d = ((j.choices || [{}])[0].delta) || {};
+            if (d.reasoning_content && verbose) {
+              ensureBubble();
+              full += "\n" + d.reasoning_content;
+              content.textContent = full; scrollDown();
+            }
+            if (d.content) {
+              ensureBubble();
+              full += d.content;
+              content.textContent = full; scrollDown();
+            }
           } catch (e) {}
         }
       }
     }
-    if (!ans) guy.textContent = "(silence - check the endpoint log)";
-  } catch (e) { guy.textContent = "error: " + e; }
-  stage.textContent = ""; send.disabled = false; ask.focus();
+    ensureBubble();
+    content.classList.remove("cursor-blink");
+    const cEl = contentEl.querySelector(".stage-line"); if (cEl) cEl.textContent = "";
+    chat.messages.push({ role: "assistant", text: full });
+  } catch (err) {
+    typing.remove();
+    ensureBubble();
+    content.classList.remove("cursor-blink");
+    full = "⚠ " + err.message;
+    content.textContent = full;
+    chat.messages.push({ role: "assistant", text: full });
+  }
+  persist();
+  isGenerating = false; updateSend();
 }
-send.onclick = go;
-ask.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
-ask.focus();
+function scrollDown() {
+  const c = document.getElementById("chatContainer");
+  c.scrollTop = c.scrollHeight;
+}
 
-// --- the sheriff's own editor: lore (SOUL.md) + pre/post decision gates
+// ---------- the sheriff's own editor: lore, gates, memory, docs ----------
 const ov = document.getElementById("ov"), edtext = document.getElementById("edtext"),
       edkey = document.getElementById("edkey"), edstat = document.getElementById("edstat");
-let tab = "lore";
-const MEM_LIMIT = 100;
-const edtext0 = document.getElementById("edtext");
-const docsbox = document.getElementById("docsbox");
 edkey.value = localStorage.getItem("tg_key") || "";
 edkey.addEventListener("change", () => localStorage.setItem("tg_key", edkey.value));
 function hdr() { const k = edkey.value.trim();
   return k ? {"Authorization": "Bearer " + k} : {}; }
 function setTab(t) { tab = t;
-  document.getElementById("tab_lore").classList.toggle("on", t === "lore");
-  document.getElementById("tab_prompts").classList.toggle("on", t === "prompts");
+  ["lore","prompts","mem","docs"].forEach(x =>
+    document.getElementById("tab_" + x).classList.toggle("on", x === t));
+  const isDocs = t === "docs";
+  edtext0.style.display = isDocs ? "none" : "block";
+  docsbox.style.display = isDocs ? "flex" : "none";
+  if (isDocs) { edloadDocs(); return; }
   edload(); }
 document.getElementById("tab_lore").onclick = () => setTab("lore");
 document.getElementById("tab_prompts").onclick = () => setTab("prompts");
@@ -467,6 +737,65 @@ document.getElementById("tab_mem").onclick = () => setTab("mem");
 document.getElementById("tab_docs").onclick = () => setTab("docs");
 document.getElementById("edit").onclick = () => { ov.classList.add("open"); setTab(tab); };
 document.getElementById("close").onclick = () => ov.classList.remove("open");
+async function edload() {
+  if (tab === "mem") return edloadMem();
+  const r = await fetch("/v1/control/" + tab, {headers: hdr()});
+  if (r.status === 401) { edstat.textContent = "denied - set the control key"; return; }
+  const d = await r.json();
+  edtext.value = tab === "lore" ? (d.lore ?? "")
+                                : JSON.stringify(d.prompts ?? {}, null, 2);
+  edstat.textContent = "loaded " + tab;
+}
+async function edloadMem() {
+  const r = await fetch("/v1/control/memory?limit=" + MEM_LIMIT, {headers: hdr()});
+  if (r.status === 401) { edstat.textContent = "denied - set the control key"; return; }
+  const d = await r.json();
+  const arr = (d.recent || []).map((e, i) => {
+    const {vec, ...rest} = e;
+    return {index: (d.offset || 0) + i, ...rest};
+  });
+  edtext.value = JSON.stringify(arr, null, 1);
+  edstat.textContent = "loaded " + arr.length + " memories (indexes "
+    + (arr.length ? arr[0].index : "-") + ".." + (arr.length ? arr[arr.length-1].index : "-")
+    + "; set deleted:true to remove, drop index to add)";
+}
+async function edsaveMem() {
+  let arr;
+  try { arr = JSON.parse(edtext.value); }
+  catch (e) { edstat.textContent = "bad JSON: " + e.message; return; }
+  if (!Array.isArray(arr)) { edstat.textContent = "memory view must be a JSON array"; return; }
+  let ok = 0, bad = 0;
+  for (const item of arr) {
+    let op;
+    if (item.deleted) op = {op: "delete", index: item.index};
+    else if (typeof item.index === "number") {
+      const {index, deleted, ...entry} = item;
+      op = {op: "edit", index, entry};
+    } else op = {op: "add", entry: item};
+    const r = await fetch("/v1/control/memory", {method: "POST",
+      headers: {...hdr(), "Content-Type": "application/json"},
+      body: JSON.stringify(op)});
+    if (r.ok) ok++; else bad++;
+  }
+  edstat.textContent = "memory: " + ok + " applied" + (bad ? ", " + bad + " failed" : "");
+}
+let body;
+async function edsave() {
+  if (tab === "mem") return edsaveMem();
+  try {
+    body = tab === "lore" ? {text: edtext.value}
+                          : {prompts: JSON.parse(edtext.value)};
+  } catch (e) { edstat.textContent = "bad JSON: " + e.message; return; }
+  const r = await fetch("/v1/control/" + tab, {method: "POST",
+    headers: {...hdr(), "Content-Type": "application/json"},
+    body: JSON.stringify(body)});
+  edstat.textContent = tab + ": " + (r.ok ? "SAVED - live on the next decision"
+                                          : "denied (" + r.status + ")");
+}
+document.getElementById("edload").onclick = edload;
+document.getElementById("edsave").onclick = edsave;
+
+// ---------- docs pane ----------
 async function edloadDocs() {
   const r = await fetch("/v1/control/docs?limit=50", {headers: hdr()});
   if (r.status === 401) { document.getElementById("dstat").textContent = "denied - set the control key"; return; }
@@ -528,101 +857,45 @@ document.getElementById("dreembed").onclick = async () => {
   document.getElementById("dstat").textContent = "re-embedded " + (d.embedded ?? 0);
   edloadDocs();
 };
-// drop a doc anywhere on the page - the sheriff picks it up
+// drop a doc anywhere - the sheriff picks it up
 document.addEventListener("dragover", e => e.preventDefault());
 document.addEventListener("drop", async e => {
   e.preventDefault();
   const f = e.dataTransfer?.files?.[0];
   if (!f) return;
   if (f.name.toLowerCase().endsWith(".pdf")) {
-    stage.textContent = "extracting " + f.name + "…";
+    stageToast("extracting " + f.name + "…");
     const buf = await f.arrayBuffer();
     let bin = "";
     const bytes = new Uint8Array(buf);
     for (let i = 0; i < bytes.length; i += 0x8000)
       bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    const b64 = btoa(bin);
-    document.getElementById("dstat").textContent = "chunking + embedding " + f.name + "…";
     const r = await fetch("/v1/control/docs", {method: "POST",
       headers: {...docsHdr(), "Content-Type": "application/json"},
-      body: JSON.stringify({op: "upload_pdf", name: f.name, data_b64: b64})});
+      body: JSON.stringify({op: "upload_pdf", name: f.name, data_b64: btoa(bin)})});
     const d = await r.json().catch(() => ({}));
-    const msg = r.ok
-      ? f.name + ": " + d.chunks + " chunks, " + d.embedded + " embedded"
-      : "pdf failed (" + (d.error?.message || r.status) + ")";
-    document.getElementById("dstat").textContent = msg;
-    stage.textContent = msg;
-    setTimeout(() => stage.textContent = "", 5000);
-    if (r.ok) edloadDocs();
+    stageToast(r.ok ? f.name + ": " + d.chunks + " chunks in the knowledge base"
+                    : "pdf failed (" + (d.error?.message || r.status) + ")");
     return;
   }
   const text = await f.text();
-  if (text.includes("\u0000")) {
-    stage.textContent = "binary file - text documents or PDFs only";
-    return;
-  }
-  stage.textContent = "reading " + f.name + " into the knowledge base…";
+  if (text.includes("\u0000")) { stageToast("binary file - text docs or PDFs only"); return; }
+  stageToast("reading " + f.name + "…");
   await docsUpload(f.name, text);
-  stage.textContent = f.name + " - in the sheriff's knowledge";
-  setTimeout(() => stage.textContent = "", 5000);
 });
-async function edload() {
-  if (tab === "mem") return edloadMem();
-  const r = await fetch("/v1/control/" + tab, {headers: hdr()});
-  if (r.status === 401) { edstat.textContent = "denied - set the control key"; return; }
-  const d = await r.json();
-  edtext.value = tab === "lore" ? (d.lore ?? "")
-                                : JSON.stringify(d.prompts ?? {}, null, 2);
-  edstat.textContent = "loaded " + tab;
+function stageToast(msg) {
+  const el = document.createElement("div");
+  el.className = "stage-line";
+  el.style.cssText = "position:fixed;bottom:74px;left:0;right:0;text-align:center;z-index:60";
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 6000);
 }
-async function edloadMem() {
-  const r = await fetch("/v1/control/memory?limit=" + MEM_LIMIT, {headers: hdr()});
-  if (r.status === 401) { edstat.textContent = "denied - set the control key"; return; }
-  const d = await r.json();
-  const arr = (d.recent || []).map((e, i) => {
-    const {vec, ...rest} = e;   // the graph vector stays server-side
-    return {index: (d.offset || 0) + i, ...rest};
-  });
-  edtext.value = JSON.stringify(arr, null, 1);
-  edstat.textContent = "loaded " + arr.length + " memories (indexes "
-    + (arr.length ? arr[0].index : "-") + ".." + (arr.length ? arr[arr.length-1].index : "-")
-    + "; set deleted:true to remove, drop index to add)";
-}
-async function edsaveMem() {
-  let arr;
-  try { arr = JSON.parse(edtext.value); }
-  catch (e) { edstat.textContent = "bad JSON: " + e.message; return; }
-  if (!Array.isArray(arr)) { edstat.textContent = "memory view must be a JSON array"; return; }
-  let ok = 0, bad = 0;
-  for (const item of arr) {
-    let op;
-    if (item.deleted) op = {op: "delete", index: item.index};
-    else if (typeof item.index === "number") {
-      const {index, deleted, ...entry} = item;
-      op = {op: "edit", index, entry};
-    } else op = {op: "add", entry: item};
-    const r = await fetch("/v1/control/memory", {method: "POST",
-      headers: {...hdr(), "Content-Type": "application/json"},
-      body: JSON.stringify(op)});
-    if (r.ok) ok++; else bad++;
-  }
-  edstat.textContent = "memory: " + ok + " applied" + (bad ? ", " + bad + " failed" : "");
-}
-document.getElementById("edload").onclick = edload;
-document.getElementById("edsave").onclick = async () => {
-  let body;
-  try {
-    if (tab === "mem") return edsaveMem();
-    body = tab === "lore" ? {text: edtext.value}
-                          : {prompts: JSON.parse(edtext.value)};
-  } catch (e) { edstat.textContent = "bad JSON: " + e.message; return; }
-  const r = await fetch("/v1/control/" + tab, {method:"POST",
-    headers: {...hdr(), "Content-Type":"application/json"},
-    body: JSON.stringify(body)});
-  edstat.textContent = tab + ": " + (r.ok ? "SAVED - live on the next decision"
-                                          : "denied (" + r.status + ")");
-};
-</script></body></html>
+
+renderChatList();
+</script>
+</body>
+</html>
 """
 
 def upstream_chat(model: str, messages: list, max_tokens: int,

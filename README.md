@@ -204,6 +204,19 @@ Lives at Lappy `~/that_guy-endpoint/` (user unit `that-guy.service`,
 `:8186`, upstream llama-swap `:8180`). The brains (minicpm5, qwen4)
 resolve through llama-swap behind it.
 
+### The GUI (12-12)
+
+`GET /` serves a ChatGPT-style UI (ported from the omni/web/chat.html
+clone): sidebar with chat sessions persisted in localStorage, welcome
+screen, streaming answers with typing dots + cursor blink, verbose pill
+(top-right — flips on `that_guy_verbose` so Kevin/Karen's stage stream
+shows as reasoning), drag-and-drop document teaching (.txt/.md/.pdf), and
+the sheriff's own editor (lore / prompts / memory / docs) behind the
+pencil in the sidebar footer. `!search`, `!read`, `!research` and `!news`
+work straight from the composer. Default is the silence contract: stages
+ride as invisible SSE comments; the stage line ("system-1 lane
+(no-think)", "verifying", …) renders from those comments while working.
+
 ### The sheriff's skills (12-12)
 
 The looping/routing/deciding harness is christened **Kevin/Karen**

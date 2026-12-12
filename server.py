@@ -409,6 +409,15 @@ CHAT_PAGE = r"""<!doctype html>
   .content table { border-collapse: collapse; margin: 8px 0; font-size: 14px; }
   .content th, .content td { border: 1px solid var(--border); padding: 5px 10px; text-align: left; }
   .content th { background: #1a1d22; }
+  .runbar, .copybar { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+  .runbar button, .copybar button { background: #1f2228; color: #8a8f98;
+    border: 1px solid #2a2e35; border-radius: 8px; padding: 4px 12px;
+    font: 12px ui-monospace,monospace; cursor: pointer; }
+  .runbar button:hover, .copybar button:hover { color: var(--text-primary); border-color: #7fb069; }
+  .runbar button:disabled { opacity: .5; }
+  .runout { background: #0d0d0d; border: 1px solid #2a2e35; border-radius: 10px;
+    padding: 10px 12px; font: 13px ui-monospace,monospace; white-space: pre-wrap;
+    color: #c9d1d9; margin: 0 0 10px; max-height: 300px; overflow: auto; }
   .stage-line { font: 12px ui-monospace, monospace; color: var(--text-muted); padding: 2px 0 6px 0; }
   .typing-dots { display: inline-flex; gap: 4px; padding: 8px 0; }
   .typing-dots span { width: 7px; height: 7px; border-radius: 50%; background: var(--text-secondary); animation: bounce 1.2s infinite; }
@@ -636,7 +645,15 @@ function renderMessages() {
   msgs.innerHTML = "";
   chat.messages.forEach(m => {
     if (m.role === "user") msgs.appendChild(userBubble(m.text));
-    else { const b = assistantBubble(); b.querySelector(".content").innerHTML = mdRender(m.text); msgs.appendChild(b); }
+    else {
+      const b = assistantBubble();
+      const cEl = b.querySelector(".content");
+      cEl.innerHTML = mdRender(m.text);
+      rawMap.set(cEl, m.text);
+      addRunButtons(cEl);
+      addCopyBar(b.querySelector("div[style]"), cEl);
+      msgs.appendChild(b);
+    }
   });
   scrollDown();
 }
@@ -769,6 +786,9 @@ async function streamResponse(chat) {
     ensureBubble();
     content.classList.remove("cursor-blink");
     content.innerHTML = mdRender(full);
+    rawMap.set(content, full);
+    addRunButtons(content);
+    addCopyBar(contentEl.querySelector("div[style]"), content);
     const cEl = contentEl.querySelector(".stage-line"); if (cEl) cEl.textContent = "";
     chat.messages.push({ role: "assistant", text: full });
   } catch (err) {
@@ -785,6 +805,71 @@ async function streamResponse(chat) {
 function scrollDown() {
   const c = document.getElementById("chatContainer");
   c.scrollTop = c.scrollHeight;
+}
+
+// ---------- run / execute: code blocks run on Lappy ----------
+const rawMap = new WeakMap();
+async function execCode(lang, code) {
+  const r = await fetch("/v1/control/exec", {method: "POST",
+    headers: {...hdr(), "Content-Type": "application/json"},
+    body: JSON.stringify({lang, code})});
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401) return "denied - set the control key";
+  if (!d.ok) return "error: " + (d.error?.message || r.status);
+  let out = (d.stdout || "").trim();
+  if (d.stderr) out += (out ? "\n" : "") + "stderr:\n" + d.stderr.trim();
+  if (!out) out = "(no output)";
+  return out + "\n[exit " + d.code + "]";
+}
+function addRunButtons(container) {
+  if (!container) return;
+  container.querySelectorAll("pre.codeblock").forEach(pre => {
+    if (pre.dataset.run) return;
+    pre.dataset.run = "1";
+    const langDiv = pre.querySelector("div");
+    const lang = (langDiv ? langDiv.textContent.trim().toLowerCase() : "") || "python";
+    const codeEl = pre.querySelector("code");
+    if (!codeEl) return;
+    const bar = document.createElement("div");
+    bar.className = "runbar";
+    const btn = document.createElement("button");
+    btn.textContent = "▶ run (" + lang + ")";
+    const cbtn = document.createElement("button");
+    cbtn.textContent = "⧉ copy";
+    const out = document.createElement("pre");
+    out.className = "runout";
+    out.style.display = "none";
+    btn.onclick = async () => {
+      btn.disabled = true; btn.textContent = "running…";
+      out.style.display = "block"; out.textContent = "…";
+      try {
+        out.textContent = await execCode(
+          ["javascript", "js", "node"].includes(lang) ? "javascript"
+          : ["bash", "sh", "shell", "console"].includes(lang) ? "bash"
+          : "python", codeEl.textContent);
+      } catch (e) { out.textContent = "error: " + e.message; }
+      btn.disabled = false; btn.textContent = "▶ run again (" + lang + ")";
+    };
+    cbtn.onclick = () => { navigator.clipboard.writeText(codeEl.textContent).catch(() => {});
+      cbtn.textContent = "✓ copied"; setTimeout(() => cbtn.textContent = "⧉ copy", 1200); };
+    bar.appendChild(btn); bar.appendChild(cbtn);
+    pre.parentNode.insertBefore(bar, pre);
+    pre.parentNode.insertBefore(out, pre.nextSibling);
+  });
+}
+function addCopyBar(container, el) {
+  if (!container || container.querySelector(".copybar")) return;
+  const bar = document.createElement("div");
+  bar.className = "copybar";
+  const btn = document.createElement("button");
+  btn.textContent = "⧉ copy message";
+  btn.onclick = () => {
+    const raw = rawMap.get(el) ?? el.textContent;
+    navigator.clipboard.writeText(raw).catch(() => {});
+    btn.textContent = "✓ copied"; setTimeout(() => btn.textContent = "⧉ copy message", 1200);
+  };
+  bar.appendChild(btn);
+  container.appendChild(bar);
 }
 
 // ---------- editor: lore, gates, memory, glossary, appendices, docs ----------
@@ -1997,6 +2082,50 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                 else:
                     self._send(502, err)
+        if path == "/v1/control/exec":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                update = self._body()
+            except Exception as e:
+                return self._send(400, {"error": {"message": f"bad body: {e}",
+                                                  "type": "invalid_request_error"}})
+            lang = str(update.get("lang") or "python").strip().lower()
+            code = str(update.get("code") or "")
+            if not code.strip():
+                return self._send(400, {"error": {"message": "empty code",
+                                                  "type": "invalid_request_error"}})
+            import subprocess
+            import tempfile
+            ext, cmd = {"python": ("py", ["python3"]),
+                        "javascript": ("js", ["node"]),
+                        "js": ("js", ["node"]),
+                        "bash": ("sh", ["bash"]),
+                        "shell": ("sh", ["bash"]),
+                        "sh": ("sh", ["bash"])}.get(lang)
+            if cmd is None:
+                return self._send(400, {"error": {
+                    "message": f"unknown lang {lang!r} (python/javascript/bash)",
+                    "type": "invalid_request_error"}})
+            tmp = tempfile.NamedTemporaryFile(suffix="." + ext, delete=False,
+                                              dir="/tmp", mode="w")
+            tmp.write(code)
+            tmp.close()
+            try:
+                out = subprocess.run(cmd + [tmp.name], capture_output=True,
+                                     timeout=30, cwd="/tmp")
+                stdout = out.stdout.decode("utf-8", "replace")[:32000]
+                stderr = out.stderr.decode("utf-8", "replace")[:16000]
+                self._send(200, {"ok": True, "stdout": stdout,
+                                 "stderr": stderr,
+                                 "code": out.returncode})
+                log(f"EXEC {lang} rc={out.returncode} ({len(code)} chars)")
+            except subprocess.TimeoutExpired:
+                self._send(200, {"ok": True, "stdout": "", "stderr":
+                                 "timed out after 30s", "code": -1})
+            finally:
+                os.unlink(tmp.name)
         if path in ("/v1/control/glossary", "/v1/control/appendices"):
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",

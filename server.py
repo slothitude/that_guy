@@ -369,6 +369,7 @@ CHAT_PAGE = r"""<!doctype html>
 <div id="ov"><div id="panel">
   <div class="row"><button class="tab on" id="tab_lore">LORE (SOUL.md)</button>
     <button class="tab" id="tab_prompts">PROMPTS (pre/post gates)</button>
+    <button class="tab" id="tab_mem">MEMORY (routing ledger)</button>
     <span style="flex:1"></span>
     <input class="key" id="edkey" type="password" placeholder="control key (if set)">
     <button id="edload">Load</button><button id="edsave">Save</button>
@@ -433,6 +434,7 @@ ask.focus();
 const ov = document.getElementById("ov"), edtext = document.getElementById("edtext"),
       edkey = document.getElementById("edkey"), edstat = document.getElementById("edstat");
 let tab = "lore";
+const MEM_LIMIT = 100;
 edkey.value = localStorage.getItem("tg_key") || "";
 edkey.addEventListener("change", () => localStorage.setItem("tg_key", edkey.value));
 function hdr() { const k = edkey.value.trim();
@@ -443,9 +445,11 @@ function setTab(t) { tab = t;
   edload(); }
 document.getElementById("tab_lore").onclick = () => setTab("lore");
 document.getElementById("tab_prompts").onclick = () => setTab("prompts");
+document.getElementById("tab_mem").onclick = () => setTab("mem");
 document.getElementById("edit").onclick = () => { ov.classList.add("open"); setTab(tab); };
 document.getElementById("close").onclick = () => ov.classList.remove("open");
 async function edload() {
+  if (tab === "mem") return edloadMem();
   const r = await fetch("/v1/control/" + tab, {headers: hdr()});
   if (r.status === 401) { edstat.textContent = "denied - set the control key"; return; }
   const d = await r.json();
@@ -453,10 +457,44 @@ async function edload() {
                                 : JSON.stringify(d.prompts ?? {}, null, 2);
   edstat.textContent = "loaded " + tab;
 }
+async function edloadMem() {
+  const r = await fetch("/v1/control/memory?limit=" + MEM_LIMIT, {headers: hdr()});
+  if (r.status === 401) { edstat.textContent = "denied - set the control key"; return; }
+  const d = await r.json();
+  const arr = (d.recent || []).map((e, i) => {
+    const {vec, ...rest} = e;   // the graph vector stays server-side
+    return {index: (d.offset || 0) + i, ...rest};
+  });
+  edtext.value = JSON.stringify(arr, null, 1);
+  edstat.textContent = "loaded " + arr.length + " memories (indexes "
+    + (arr.length ? arr[0].index : "-") + ".." + (arr.length ? arr[arr.length-1].index : "-")
+    + "; set deleted:true to remove, drop index to add)";
+}
+async function edsaveMem() {
+  let arr;
+  try { arr = JSON.parse(edtext.value); }
+  catch (e) { edstat.textContent = "bad JSON: " + e.message; return; }
+  if (!Array.isArray(arr)) { edstat.textContent = "memory view must be a JSON array"; return; }
+  let ok = 0, bad = 0;
+  for (const item of arr) {
+    let op;
+    if (item.deleted) op = {op: "delete", index: item.index};
+    else if (typeof item.index === "number") {
+      const {index, deleted, ...entry} = item;
+      op = {op: "edit", index, entry};
+    } else op = {op: "add", entry: item};
+    const r = await fetch("/v1/control/memory", {method: "POST",
+      headers: {...hdr(), "Content-Type": "application/json"},
+      body: JSON.stringify(op)});
+    if (r.ok) ok++; else bad++;
+  }
+  edstat.textContent = "memory: " + ok + " applied" + (bad ? ", " + bad + " failed" : "");
+}
 document.getElementById("edload").onclick = edload;
 document.getElementById("edsave").onclick = async () => {
   let body;
   try {
+    if (tab === "mem") return edsaveMem();
     body = tab === "lore" ? {text: edtext.value}
                           : {prompts: JSON.parse(edtext.value)};
   } catch (e) { edstat.textContent = "bad JSON: " + e.message; return; }
@@ -929,7 +967,9 @@ class Handler(BaseHTTPRequestHandler):
                     entries.append(json.loads(x))
                 except Exception:
                     continue
-            self._send(200, {"recent": entries[-limit:], "total": len(entries),
+            recent = entries[-limit:]
+            self._send(200, {"recent": recent, "total": len(entries),
+                             "offset": max(0, len(entries) - len(recent)),
                              "graph": memory.graph_stats(entries)})
         else:
             self._send(404, {"error": {"message": f"no route {path}",
@@ -1129,6 +1169,58 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"PROMPTS EDITED ({len(prompts)} keys) — the sheriff "
                     f"rewrites his own decision gates")
             self._send(200, {"ok": True, "path": target})
+        if path == "/v1/control/memory":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                update = self._body()
+            except Exception as e:
+                return self._send(400, {"error": {"message": f"bad body: {e}",
+                                                  "type": "invalid_request_error"}})
+            op = update.get("op")
+            try:
+                with open(MEMORY_PATH, encoding="utf-8",
+                          errors="replace") as f:
+                    lines = f.read().splitlines()
+            except FileNotFoundError:
+                lines = []
+            entries = []
+            for x in lines:
+                try:
+                    entries.append(json.loads(x))
+                except Exception:
+                    continue
+            try:
+                if op == "edit":
+                    i = int(update["index"])
+                    ent = dict(update.get("entry") or {})
+                    ent.pop("index", None)
+                    ent.pop("deleted", None)
+                    entries[i].update(ent)   # merge: vec and kin survive
+                elif op == "delete":
+                    del entries[int(update["index"])]
+                elif op == "add":
+                    entries.append(dict(update.get("entry") or {}))
+                else:
+                    return self._send(400, {"error": {
+                        "message": f"unknown op {op!r} (edit/delete/add)",
+                        "type": "invalid_request_error"}})
+            except IndexError:
+                return self._send(400, {"error": {"message": "index out of range",
+                                                  "type": "invalid_request_error"}})
+            except (KeyError, ValueError, TypeError) as e:
+                return self._send(400, {"error": {"message": f"bad op: {e}",
+                                                  "type": "invalid_request_error"}})
+            import shutil
+            if os.path.exists(MEMORY_PATH):
+                shutil.copy2(MEMORY_PATH, MEMORY_PATH + ".bak-"
+                             + time.strftime("%Y%m%d-%H%M%S"))
+            with open(MEMORY_PATH, "w", encoding="utf-8") as f:
+                for e in entries:
+                    f.write(json.dumps(e, ensure_ascii=False) + "\n")
+            log(f"MEMORY EDITED op={op} — the routing ledger was rewritten")
+            self._send(200, {"ok": True, "total": len(entries)})
         if path == "/v1/control/settings":
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",

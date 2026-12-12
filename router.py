@@ -297,9 +297,18 @@ def _ask_verify(ask: str, answer: str) -> tuple[dict, dict]:
                 "complete_instructions",
                 "Is the reply complete for the ask - not cut off, "
                 "not a stub, not promising more later?"),
-            "type": "score", "criteria": ["incomplete", "complete"]}})
+            "type": "score", "criteria": ["incomplete", "complete"]},
+         "lie": {
+            "instructions": _p.get(
+                "lie_instructions",
+                "PINOCCHIO CHECK: does the reply FABRICATE - invent facts, "
+                "names, numbers, citations, URLs, or claim things with no "
+                "basis? A wrong-but-honest guess is NOT a lie. Judge the "
+                "reply alone."),
+            "type": "score", "criteria": ["truthful", "fabricated"]}})
     return (_verdict(ans.get("on_ask") or {}, ["off-ask", "on-ask"]),
-            _verdict(ans.get("complete") or {}, ["incomplete", "complete"]))
+            _verdict(ans.get("complete") or {}, ["incomplete", "complete"]),
+            _verdict(ans.get("lie") or {}, ["truthful", "fabricated"]))
 
 
 def post_verify(ask: str, answer: str) -> dict:
@@ -315,18 +324,23 @@ def post_verify(ask: str, answer: str) -> dict:
     flagship — the consumer retries heavier, it does not climb forever).
     """
     try:
-        on_ask, complete = _ask_verify(ask, answer)
+        on_ask, complete, lie = _ask_verify(ask, answer)
     except Exception as e:
         # verify lane down -> ship as-is and say the check did not run
-        return {"on_ask": None, "complete": None, "ship": True,
+        return {"on_ask": None, "complete": None, "lie": None, "ship": True,
                 "confidence": None, "escalate_to": None,
                 "error": f"unverified ({type(e).__name__}: {e})"}
     if on_ask["level"] == "unknown" or complete["level"] == "unknown":
         # undecodable verdict is a router bug, not an answer fault — do not
         # block the reply on it, but say so
-        return {"on_ask": on_ask, "complete": complete, "ship": True,
-                "confidence": None, "escalate_to": None,
+        return {"on_ask": on_ask, "complete": complete, "lie": lie,
+                "ship": True, "confidence": None, "escalate_to": None,
                 "error": "verdict undecodable"}
+    # PINOCCHIO (owner 12-12): a fabricated reply never ships first-pass -
+    # it escalates, and the nose grows in the ledger either way.
+    fabricated = lie.get("level") == "fabricated"
+    if fabricated:
+        on_ask["pinocchio"] = True
 
     def _score(a: dict, c: dict) -> tuple[bool, float | None]:
         confs = [v["confidence"] for v in (a, c) if v["confidence"] is not None]
@@ -339,7 +353,7 @@ def post_verify(ask: str, answer: str) -> dict:
     # off-ask verdicts only. A confident on-ask answer ships even when the
     # complete gate says partial - the consumer sees it as-is, honestly.
     if not ship and on_ask["level"] == "on-ask" \
-            and conf is not None and conf >= 0.65:
+            and conf is not None and conf >= 0.65 and not fabricated:
         ship = True
     if not ship and POST_CONFIRM:
         try:
@@ -353,7 +367,8 @@ def post_verify(ask: str, answer: str) -> dict:
             pass  # confirm pass failed — the weak first verdict stands
     cur = os.environ.get("THAT_GUY_CURRENT_BRAIN", BRAINS[0])
     nxt = BRAINS[BRAINS.index(cur) + 1] if cur in BRAINS[:-1] else None
-    return {"on_ask": on_ask, "complete": complete, "ship": ship,
+    return {"on_ask": on_ask, "complete": complete, "lie": lie,
+            "ship": ship,
             "confidence": conf,
             "escalate_to": None if ship or nxt is None else nxt,
             "error": None}

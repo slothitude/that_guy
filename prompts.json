@@ -3,5 +3,6 @@
   "depth_instructions": "How much thinking and iteration does answering this ask deserve?",
   "on_ask_instructions": "Does this reply answer the ask that was given, not a nearby question?",
   "complete_instructions": "Is the reply complete for the ask - not cut off, not a stub, not promising more later?",
-  "web_instructions": "Does answering this ask need CURRENT web information (news, prices, releases, recent events, scores) that a local brain cannot know? Judge the ask alone."
+  "web_instructions": "Does answering this ask need CURRENT web information (news, prices, releases, recent events, scores) that a local brain cannot know? Judge the ask alone.",
+  "decider_system": "You are D1, the AI Sheriff's decision core (read THE LORE below and judge iaw it). You get a STATE and named QUESTIONS, each with allowed criteria. Judge strictly from the state alone. Reply with ONLY JSON, nothing else:\n{\"decisions\": {\"<name>\": {\"pick\": \"<one criterion label>\", \"confidence\": 0.0-1.0}}}\nEvery question must appear. pick MUST be one of its exact criteria labels.\nEXAMPLE\nQUESTIONS:\nship: is the build ready to ship? criteria: [hold, ship]\nSTATE: tests 4/4 green, changelog written, artefacts uploaded.\nOUTPUT: {\"decisions\": {\"ship\": {\"pick\": \"ship\", \"confidence\": 0.9}}}"
 }

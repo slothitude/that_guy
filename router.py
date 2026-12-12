@@ -108,7 +108,7 @@ def load_prompts() -> dict:
         return {}
 
 
-DECIDER_SYSTEM = (
+_DECIDER_SYSTEM_DEFAULT = (
     "You are D1, the AI Sheriff's decision core (read THE LORE below and "
     "judge iaw it). You get a STATE and named QUESTIONS, each "
     "with allowed criteria. Judge strictly from the state alone. Reply with "
@@ -120,8 +120,18 @@ DECIDER_SYSTEM = (
     "EXAMPLE\nQUESTIONS:\nship: is the build ready to ship? criteria: "
     "[hold, ship]\nSTATE: tests 4/4 green, changelog written, artefacts "
     'uploaded.\nOUTPUT: {"decisions": {"ship": {"pick": "ship", '
-    '"confidence": 0.9}}}' + _soul() + "\n"
+    '"confidence": 0.9}}}'
 )
+
+
+def decider_system() -> str:
+    """THE DECIDER'S OWN MIND - fully editable (owner 12-12: "that_guy can
+    edit itself fully, all parts, pre/post q/a's"). prompts.json
+    'decider_system' overrides the built-in text; THE LORE is injected
+    FRESH ON EVERY CALL so lore edits land without a restart, and the
+    override can never bypass the Lore (it is appended after, always)."""
+    _p = load_prompts()
+    return _p.get("decider_system", _DECIDER_SYSTEM_DEFAULT) + _soul() + "\n"
 
 
 def _chat(model: str, messages: list, max_tokens: int = 500,
@@ -156,7 +166,7 @@ def decide_json(state: str, questions: dict, timeout: int = TIMEOUT,
     for attempt in range(2):  # one honest retry on transport failure
         try:
             raw = _chat(model or MODEL_SYS1, [
-                {"role": "system", "content": DECIDER_SYSTEM},
+                {"role": "system", "content": decider_system()},
                 {"role": "user", "content": user}], timeout=timeout
             ).get("choices", [{}])[0].get("message", {}).get("content") or ""
             break

@@ -70,10 +70,13 @@ def embed(texts: list[str]) -> list[list[float]] | None:
         return None
 
 
-def bm25_scores(query: str, entries: list[dict]) -> list[tuple[int, float]]:
-    """Okapi BM25 (k1=1.5, b=0.75) over the asks. Missing corpus -> []."""
+def bm25_scores(query: str, entries: list[dict],
+                key: str = "ask") -> list[tuple[int, float]]:
+    """Okapi BM25 (k1=1.5, b=0.75) over the text field `key` (the ledger
+    recalls on "ask"; the docs store searches on "text"). Missing corpus
+    -> []."""
     q = [t for t in tokenize(query) if t]
-    docs = [tokenize(e.get("ask") or "") for e in entries]
+    docs = [tokenize(e.get(key) or "") for e in entries]
     if not q or not docs:
         return []
     n = len(docs)
@@ -97,17 +100,19 @@ def bm25_scores(query: str, entries: list[dict]) -> list[tuple[int, float]]:
 
 
 def recall(query: str, entries: list[dict], k: int = RECALL_K,
-           embedder=None) -> tuple[list[dict], str]:
+           embedder=None, key: str = "ask",
+           use_graph: bool = True) -> tuple[list[dict], str]:
     """Hybrid recall: BM25 lexical + embedding-graph neighbours of the
-    query's nearest nodes. Returns (entry list, mode note)."""
+    query's nearest nodes. `key` picks the text field; use_graph=False
+    forces lexical-only (mixed stores). Returns (entry list, mode note)."""
     if not entries:
         return [], "empty ledger"
     hits: dict[int, None] = {}
-    for i, _ in bm25_scores(query, entries)[:k]:
+    for i, _ in bm25_scores(query, entries, key)[:k]:
         hits[i] = None
     mode = "bm25"
     vecs = embedder or embed
-    if entries and all(isinstance(e.get("vec"), list) for e in entries):
+    if use_graph and entries and all(isinstance(e.get("vec"), list) for e in entries):
         qv = (vecs([query]) or [None])[0] if vecs else None
         if qv:
             mode = "bm25+graph"

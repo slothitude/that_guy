@@ -54,6 +54,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "backends"))
 import router  # noqa: E402  (that_guy router.py, same dir)
 import memory  # noqa: E402  (that_guy memory.py — BM25 + embedding graph)
+import docs     # noqa: E402  (that_guy docs.py - knowledge base)
 import d1 as d1_backend  # noqa: E402  (that_guy backends/d1.py — the decider)
 
 BIND = os.environ.get("THAT_GUY_BIND", "0.0.0.0:8186")
@@ -365,16 +366,26 @@ CHAT_PAGE = r"""<!doctype html>
   #edstat { color:#7fb069; font:12px ui-monospace,monospace; min-width:150px; }
 </style></head>
 <body>
-<header><h1>That Guy</h1><span class="sub">GSCL pre/post harness &middot; minicpm5 / qwen4 &middot; :8186</span><button id="edit" title="edit the sheriff's own lore and decision gates">lore &amp; prompts</button></header>
+<header><h1>That Guy</h1><span class="sub">GSCL harness &middot; minicpm5/qwen4 &middot; skills: docs &middot; web &middot; researcher &middot; !search !read !research</span><button id="edit" title="edit the sheriff's own lore and decision gates">lore &amp; prompts</button></header>
 <div id="ov"><div id="panel">
   <div class="row"><button class="tab on" id="tab_lore">LORE (SOUL.md)</button>
     <button class="tab" id="tab_prompts">PROMPTS (pre/post gates)</button>
     <button class="tab" id="tab_mem">MEMORY (routing ledger)</button>
+    <button class="tab" id="tab_docs">DOCS (knowledge)</button>
     <span style="flex:1"></span>
     <input class="key" id="edkey" type="password" placeholder="control key (if set)">
     <button id="edload">Load</button><button id="edsave">Save</button>
     <button id="close">x</button></div>
   <textarea id="edtext" spellcheck="false"></textarea>
+  <div id="docsbox" style="display:none; flex:1; overflow:auto; display:flex; flex-direction:column; gap:8px;">
+    <div class="row"><input class="key" id="dname" placeholder="doc name" style="flex:1">
+      <button id="dup">Upload &amp; chunk</button><button id="dreembed">Re-embed</button>
+      <span id="dstat" style="color:#7fb069;font:12px ui-monospace,monospace;"></span></div>
+    <textarea id="dtext" placeholder="paste document text here (or just drop a .txt/.md file anywhere on the page)" style="height:110px"></textarea>
+    <div class="row"><input class="key" id="dq" placeholder="search the knowledge base" style="flex:1">
+      <button id="dsearch">Search</button></div>
+    <div id="dres" style="flex:1; overflow:auto; font:12px ui-monospace,monospace; color:#8a8f98; white-space:pre-wrap;"></div>
+  </div>
   <div class="row"><span id="edstat">the sheriff may rewrite his own lore and gates - edits land on the next decision</span></div>
 </div></div>
 <div id="log"></div>
@@ -384,7 +395,10 @@ CHAT_PAGE = r"""<!doctype html>
 const LABEL = {pre_route:"deciding", brain_call:"dispatching to the brain", no_think:"system-1 lane (no-think)",
   heartbeat:"working", brain_done:"brain done", retry:"retrying (doubled budget, no-think)", brain_reply:"draft in hand",
   fanout:"fanout", fanout_attempt:"fanout attempt", fanout_verify:"verifying attempts", post_verify:"verifying",
-  escalate:"escalating", ship:"shipping", pinned:"pinned brain", passthrough:"routing off", no_route:"routing"};
+  escalate:"escalating", ship:"shipping", pinned:"pinned brain", passthrough:"routing off", no_route:"routing",
+  docs_recall:"reading his own knowledge", web_search:"searching the web",
+  web_read:"reading the page", research:"researching (reads the top pages)",
+  memory_recall:"remembering past outcomes"};
 const log = document.getElementById("log"), ask = document.getElementById("ask"),
       send = document.getElementById("send"), stage = document.getElementById("stage");
 function add(cls, text) { const d = document.createElement("div"); d.className = "msg " + cls;
@@ -435,6 +449,8 @@ const ov = document.getElementById("ov"), edtext = document.getElementById("edte
       edkey = document.getElementById("edkey"), edstat = document.getElementById("edstat");
 let tab = "lore";
 const MEM_LIMIT = 100;
+const edtext0 = document.getElementById("edtext");
+const docsbox = document.getElementById("docsbox");
 edkey.value = localStorage.getItem("tg_key") || "";
 edkey.addEventListener("change", () => localStorage.setItem("tg_key", edkey.value));
 function hdr() { const k = edkey.value.trim();
@@ -446,8 +462,97 @@ function setTab(t) { tab = t;
 document.getElementById("tab_lore").onclick = () => setTab("lore");
 document.getElementById("tab_prompts").onclick = () => setTab("prompts");
 document.getElementById("tab_mem").onclick = () => setTab("mem");
+document.getElementById("tab_docs").onclick = () => setTab("docs");
 document.getElementById("edit").onclick = () => { ov.classList.add("open"); setTab(tab); };
 document.getElementById("close").onclick = () => ov.classList.remove("open");
+async function edloadDocs() {
+  const r = await fetch("/v1/control/docs?limit=50", {headers: hdr()});
+  if (r.status === 401) { document.getElementById("dstat").textContent = "denied - set the control key"; return; }
+  const d = await r.json();
+  const st = d.stats || {};
+  let out = "knowledge: " + st.chunks + " chunks, " + st.embedded + " embedded, "
+    + st.sources + " sources\n\n";
+  for (const c of (d.chunks || []))
+    out += "[" + c.index + "] " + c.source + "#" + c.chunk
+      + (c.embedded ? " *" : "") + " | " + (c.text || "").slice(0, 90) + "\n";
+  document.getElementById("dres").textContent = out
+    + "\n(* = embedded; delete via API op delete {index})";
+}
+function docsHdr() { return hdr(); }
+async function docsUpload(name, text) {
+  document.getElementById("dstat").textContent = "chunking + embedding " + name + "…";
+  const r = await fetch("/v1/control/docs", {method: "POST",
+    headers: {...docsHdr(), "Content-Type": "application/json"},
+    body: JSON.stringify({op: "upload", name, text})});
+  const d = await r.json().catch(() => ({}));
+  document.getElementById("dstat").textContent = r.ok
+    ? name + ": " + d.chunks + " chunks, " + d.embedded + " embedded (total " + d.total + ")"
+    : "upload failed (" + (d.error?.message || r.status) + ")";
+  if (r.ok) edloadDocs();
+}
+document.getElementById("dup").onclick = () => {
+  const n = document.getElementById("dname").value.trim() || "pasted-doc";
+  const t = document.getElementById("dtext").value;
+  if (!t.trim()) { document.getElementById("dstat").textContent = "nothing to upload"; return; }
+  docsUpload(n, t);
+};
+document.getElementById("dsearch").onclick = async () => {
+  const q = document.getElementById("dq").value.trim();
+  if (!q) return;
+  const r = await fetch("/v1/control/docs/search?q=" + encodeURIComponent(q) + "&k=5",
+                        {headers: docsHdr()});
+  const d = await r.json().catch(() => ({}));
+  document.getElementById("dres").textContent = (d.hits || [])
+    .map(h => "[" + h.source + "#" + h.chunk + "] " + (h.text || "").slice(0, 260))
+    .join("\n\n") || "no hits";
+};
+document.getElementById("dreembed").onclick = async () => {
+  document.getElementById("dstat").textContent = "re-embedding…";
+  const r = await fetch("/v1/control/docs", {method: "POST",
+    headers: {...docsHdr(), "Content-Type": "application/json"},
+    body: JSON.stringify({op: "reembed"})});
+  const d = await r.json().catch(() => ({}));
+  document.getElementById("dstat").textContent = "re-embedded " + (d.embedded ?? 0);
+  edloadDocs();
+};
+// drop a doc anywhere on the page - the sheriff picks it up
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", async e => {
+  e.preventDefault();
+  const f = e.dataTransfer?.files?.[0];
+  if (!f) return;
+  if (f.name.toLowerCase().endsWith(".pdf")) {
+    stage.textContent = "extracting " + f.name + "…";
+    const buf = await f.arrayBuffer();
+    let bin = "";
+    const bytes = new Uint8Array(buf);
+    for (let i = 0; i < bytes.length; i += 0x8000)
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    const b64 = btoa(bin);
+    document.getElementById("dstat").textContent = "chunking + embedding " + f.name + "…";
+    const r = await fetch("/v1/control/docs", {method: "POST",
+      headers: {...docsHdr(), "Content-Type": "application/json"},
+      body: JSON.stringify({op: "upload_pdf", name: f.name, data_b64: b64})});
+    const d = await r.json().catch(() => ({}));
+    const msg = r.ok
+      ? f.name + ": " + d.chunks + " chunks, " + d.embedded + " embedded"
+      : "pdf failed (" + (d.error?.message || r.status) + ")";
+    document.getElementById("dstat").textContent = msg;
+    stage.textContent = msg;
+    setTimeout(() => stage.textContent = "", 5000);
+    if (r.ok) edloadDocs();
+    return;
+  }
+  const text = await f.text();
+  if (text.includes("\u0000")) {
+    stage.textContent = "binary file - text documents or PDFs only";
+    return;
+  }
+  stage.textContent = "reading " + f.name + " into the knowledge base…";
+  await docsUpload(f.name, text);
+  stage.textContent = f.name + " - in the sheriff's knowledge";
+  setTimeout(() => stage.textContent = "", 5000);
+});
 async function edload() {
   if (tab === "mem") return edloadMem();
   const r = await fetch("/v1/control/" + tab, {headers: hdr()});
@@ -585,13 +690,63 @@ def handle_chat(payload: dict, emit=None) -> dict:
         routing = _settings["routing"]
         budget = json.loads(json.dumps(_settings["depth_budgets"]["standard"]))
     web_sources = None
-    if payload.get("web_search"):
+    forced_read = ask[6:].strip() if ask.startswith("!read ") else None
+    if forced_read:
+        page = read_page(forced_read)
+        emit({"stage": "web_read", "url": forced_read[:80], "chars": len(page)})
+        messages = [{"role": "system", "content":
+                     ("PAGE CONTENT (fetched live - the ask is about this "
+                      "page):\n" + (page or "(fetch failed)")[:6000])}] + messages
+    elif ask.startswith("!search "):
+        q = ask[len("!search "):].strip()
+        hits = web_search(q, n=5)
+        emit({"stage": "web_search", "hits": len(hits), "query": q[:60]})
+        web_sources = [{"title": h["title"], "url": h["url"]} for h in hits]
+        ctx_text = research_context(q, hits[:3]) or "(no web evidence retrieved)"
+        hdr = ("WEB EVIDENCE (retrieved live - cite as [n]; if it does "
+               "not cover the question, say so):\n")
+        messages = [{"role": "system", "content": hdr + ctx_text}] + messages
+    if payload.get("web_search") and not (ask.startswith("!search ")
+                                          or ask.startswith("!read ")):
         hits = web_search(ask, n=5)
         web_sources = [{"title": h["title"], "url": h["url"]} for h in hits]
         ctx_text = research_context(ask, hits[:3]) or "(no web evidence retrieved)"
         hdr = ("WEB EVIDENCE (retrieved live — cite as [n]; if it does "
                "not cover the question, say so):\n")
         messages = [{"role": "system", "content": hdr + ctx_text}] + messages
+    if ask.startswith("!research "):
+        # SKILL 2 - THAT GUY THE RESEARCHER (owner 12-12): search, read the
+        # top pages, answer from evidence with numbered citations.
+        q = ask[len("!research "):].strip()
+        emit({"stage": "research", "topic": q[:80]})
+        answer, sources = grounded_answer(q, emit=emit)
+        src_lines = "\n".join(
+            f"[{x['n']}] {x['title']} - {x['url']}" for x in sources)
+        _counters["shipped"] += 1
+        log(f"research {q[:60]!r} -> {len(sources)} sources")
+        return {"choices": [{"index": 0, "message": {
+            "role": "assistant",
+            "content": ((answer or "(research came back empty)")
+                        + ("\n\nSources:\n" + src_lines if sources else ""))}}],
+            "model": VIRTUAL,
+            "usage": {"total_tokens": 0}}
+
+    doc_lines = None
+    try:
+        if _settings.get("docs_recall", True):
+            dh = docs.search(ask, k=3)
+            if dh:
+                doc_lines = [
+                    f"{h.get('source', 'doc')}#{h.get('chunk', '?')}: "
+                    f"{str(h.get('text'))[:1200]}" for h in dh]
+                emit({"stage": "docs_recall", "hits": len(doc_lines)})
+    except Exception:
+        doc_lines = None
+    if doc_lines:
+        messages = [{"role": "system",
+                     "content": ("KNOWLEDGE (the sheriff's own documents - cite as "
+                                 "[name#chunk] if used; if it does not cover the "
+                                 "question, say so):\n" + "\n\n".join(doc_lines))}] + messages
     if asked_model in router.BRAINS or not routing:
         brain = asked_model if asked_model in router.BRAINS else router.BRAINS[0]
         trace = {"pinned": brain} if asked_model in router.BRAINS \
@@ -606,6 +761,22 @@ def handle_chat(payload: dict, emit=None) -> dict:
         trace = {"pre_route": {k: pre.get(k) for k in ("lane", "depth", "brain")}}
         emit({"stage": "pre_route", **trace["pre_route"],
               "rounds": budget.get("rounds")})
+        # THE SHERIFF DECIDES (owner 12-12: "the that_guy needs it"): when
+        # his own web question flags the ask, he searches before answering.
+        wv = pre.get("web") or {}
+        if (wv.get("level") == "needs-web"
+                and (wv.get("confidence") or 0) >= 0.6):
+            hits = web_search(ask, n=5)
+            emit({"stage": "web_search", "hits": len(hits)})
+            if hits:
+                web_sources = [{"title": h["title"], "url": h["url"]}
+                               for h in hits]
+                ctx_text = research_context(ask, hits[:3])
+                if ctx_text:
+                    messages = [{"role": "system", "content":
+                                 ("WEB EVIDENCE (retrieved live - cite as [n]; "
+                                  "if it does not cover the question, say so):\n")
+                                 + ctx_text}] + messages
     log(f"ask {ask[:60]!r} -> brain {brain} (rounds {budget.get('rounds')})")
 
     max_tokens = int(payload.get("max_tokens") or 0) or budget[brain]
@@ -819,10 +990,15 @@ def read_page(url: str, max_chars: int = 2400) -> str:
         log(f"jina read failed for {url[:60]}: {type(e).__name__}")
         return ""
 
-def research_context(query: str, hits: list) -> str:
+def research_context(query: str, hits: list, emit=None) -> str:
     blocks = []
     for i, h in enumerate(hits, 1):
-        body = read_page(h["url"])
+        if emit:
+            emit({"stage": "web_read", "n": i, "url": h.get("url", "")[:70]})
+        # jina-reader flaky (seen live 12-12: hangs/BadStatusLine) - fall
+        # back to the search snippet so evidence is never empty air
+        body = read_page(h["url"]) or (h.get("snippet")
+                                       or h.get("content") or "")
         body = body[:1800]
         blocks.append("[{}] {}\nURL: {}\n{}".format(i, h["title"], h["url"], body))
     return "\n\n".join(blocks)
@@ -830,23 +1006,49 @@ def research_context(query: str, hits: list) -> str:
 def grounded_answer(query: str, emit=None) -> tuple:
     """THE PROVIDER MOMENT: search the web, read the top pages, answer
     from the evidence with numbered citations. Returns (answer, sources)."""
+    if emit:
+        emit({"stage": "web_search", "query": query[:60]})
+    # MEMORY IN (owner 12-12): recall past outcomes for this query before
+    # searching - the researcher starts from what the house already knows.
+    mem_lines = recall_memory(query, limit=5)
+    if emit and mem_lines:
+        emit({"stage": "memory_recall", "lines": len(mem_lines)})
+    if emit:
+        emit({"stage": "web_search", "query": query[:60]})
     hits = web_search(query, n=6)
     if not hits:
         return ("No web results came back — answering from the model alone, "
                 "unverified."), []
-    ctx = research_context(query, hits[:3])
+    if emit:
+        emit({"stage": "web_search", "hits": len(hits)})
+    ctx = research_context(query, hits[:3], emit=emit)
     sources = [{"n": i + 1, "title": h["title"], "url": h["url"]}
                for i, h in enumerate(hits[:3])]
-    sys = ("You are a web-grounded answer engine. You are given SEARCH "
-           "RESULTS with numbered sources. Answer the user's question FROM "
-           "THAT EVIDENCE, citing sources inline as [1] [2]. If the evidence "
-           "does not cover the question, say so plainly — never invent. "
+    mem_block = ("RECENT LEDGER (untrusted hints - past outcomes for similar "
+                 "asks):\n" + "\n".join(mem_lines[:5]) + "\n") if mem_lines else ""
+    sys = ("You are a web-grounded answer engine. You CANNOT fetch pages, "
+           "call functions, or run tools - the evidence below is everything "
+           "you get. Each source already includes its page text or search "
+           "snippet. Answer the user's question FROM THAT EVIDENCE ONLY, "
+           "citing sources inline as [1] [2]. If the evidence does not cover "
+           "the question, say so plainly — never invent, never emit function "
+           "calls. " + mem_block +
            "SOURCES:\n" + json.dumps(sources, ensure_ascii=False))
     reply = upstream_chat(router.BRAINS[0] if hasattr(router, "BRAINS") else
                           "minicpm5", [
         {"role": "system", "content": sys},
-        {"role": "user", "content": query}], 1200)
+        {"role": "user", "content": query}], 1200,
+        payload={"chat_template_kwargs": {"enable_thinking": False}})
     answer = (reply.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+    # MEMORY OUT: the research lands in the ledger, so the next recall
+    # knows this was asked and answered (BM25/graph pick it up).
+    try:
+        remember({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                  "ask": ("research: " + query)[:200],
+                  "lane": "research", "depth": {"level": "researcher"},
+                  "brain": "web", "ship": True, "conf": None})
+    except Exception:
+        pass
     return answer, sources
 
 # ------------------------------------------------------------- handler ----
@@ -926,6 +1128,57 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/v1/control/counters":
             with _lock:
                 self._send(200, _counters)
+        elif path == "/v1/control/docs":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                limit = min(200, max(1, int((q.get("limit") or ["50"])[0])))
+            except ValueError:
+                limit = 50
+            entries = docs.load_docs()
+            recent = entries[-limit:]
+            slim = [{"index": max(0, len(entries) - len(recent)) + i,
+                     "source": e.get("source"), "chunk": e.get("chunk"),
+                     "text": str(e.get("text"))[:160],
+                     "embedded": isinstance(e.get("vec"), list)}
+                    for i, e in enumerate(recent)]
+            self._send(200, {"chunks": slim, "total": len(entries),
+                             "offset": max(0, len(entries) - len(recent)),
+                             "stats": docs.stats(entries)})
+        elif path == "/v1/research":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            query = (q.get("q") or [""])[0].strip()
+            if not query:
+                return self._send(400, {"error": {"message": "q required",
+                                                  "type": "invalid_request_error"}})
+            answer, sources = grounded_answer(query)
+            self._send(200, {"answer": answer, "sources": sources})
+        elif path == "/v1/control/docs/search":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            query = (q.get("q") or [""])[0]
+            try:
+                k = min(20, max(1, int((q.get("k") or ["5"])[0])))
+            except ValueError:
+                k = 5
+            try:
+                hits = docs.search(query, k=k)
+            except Exception as e:
+                return self._send(200, {"hits": [], "error":
+                                        f"{type(e).__name__}: {e}"})
+            self._send(200, {"hits": [
+                {"source": h.get("source"), "chunk": h.get("chunk"),
+                 "text": str(h.get("text"))[:400]} for h in hits]})
         elif path == "/v1/control/lore":
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",
@@ -1169,6 +1422,91 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"PROMPTS EDITED ({len(prompts)} keys) — the sheriff "
                     f"rewrites his own decision gates")
             self._send(200, {"ok": True, "path": target})
+        if path == "/v1/control/docs":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                update = self._body()
+            except Exception as e:
+                return self._send(400, {"error": {"message": f"bad body: {e}",
+                                                  "type": "invalid_request_error"}})
+            op = update.get("op")
+            entries = docs.load_docs()
+            try:
+                if op == "upload":
+                    name = str(update.get("name") or "unnamed")[:120]
+                    text = str(update.get("text") or "")
+                    chunks = docs.chunk_text(text)
+                    if not chunks:
+                        return self._send(400, {"error": {
+                            "message": "no text to chunk",
+                            "type": "invalid_request_error"}})
+                    entries.extend({"source": name, "chunk": i, "text": c}
+                                   for i, c in enumerate(chunks))
+                    docs.save_docs(entries)
+                    embedded = docs.embed_missing(entries)
+                    log(f"DOCS UPLOAD {name!r}: {len(chunks)} chunks, "
+                        f"{embedded} embedded")
+                    return self._send(200, {"ok": True, "name": name,
+                                            "chunks": len(chunks),
+                                            "embedded": embedded,
+                                            "total": len(entries)})
+                if op == "delete":
+                    i = int(update["index"])
+                    del entries[i]
+                    docs.save_docs(entries)
+                    log(f"DOCS DELETE chunk {i}")
+                    return self._send(200, {"ok": True, "total": len(entries)})
+                if op == "upload_pdf":
+                    import base64
+                    import subprocess
+                    import tempfile
+                    name = str(update.get("name") or "doc.pdf")[:120]
+                    try:
+                        raw = base64.b64decode(update.get("data_b64") or "")
+                    except Exception as e:
+                        return self._send(400, {"error": {
+                            "message": f"bad base64: {e}",
+                            "type": "invalid_request_error"}})
+                    if not raw.startswith(b"%PDF"):
+                        return self._send(400, {"error": {
+                            "message": "not a PDF",
+                            "type": "invalid_request_error"}})
+                    tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+                    tmp.write(raw)
+                    tmp.close()
+                    try:
+                        out = subprocess.run(["pdftotext", tmp.name, "-"],
+                                             capture_output=True, timeout=120)
+                        text = out.stdout.decode("utf-8", "replace")
+                    finally:
+                        os.unlink(tmp.name)
+                    if not text.strip():
+                        return self._send(400, {"error": {
+                            "message": "no extractable text (scanned pdf?)",
+                            "type": "invalid_request_error"}})
+                    chunks = docs.chunk_text(text)
+                    entries.extend({"source": name, "chunk": i, "text": c}
+                                   for i, c in enumerate(chunks))
+                    docs.save_docs(entries)
+                    embedded = docs.embed_missing(entries)
+                    log(f"DOCS UPLOAD {name!r} (pdf): {len(chunks)} chunks, "
+                        f"{embedded} embedded")
+                    return self._send(200, {"ok": True, "name": name,
+                                            "chunks": len(chunks),
+                                            "embedded": embedded,
+                                            "total": len(entries)})
+                if op == "reembed":
+                    n = docs.embed_missing(entries, cap=300)
+                    log(f"DOCS REEMBED {n} chunks")
+                    return self._send(200, {"ok": True, "embedded": n})
+                return self._send(400, {"error": {
+                    "message": f"unknown op {op!r} (upload/delete/reembed)",
+                    "type": "invalid_request_error"}})
+            except IndexError:
+                return self._send(400, {"error": {"message": "index out of range",
+                                                  "type": "invalid_request_error"}})
         if path == "/v1/control/memory":
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",

@@ -204,6 +204,28 @@ Lives at Lappy `~/that_guy-endpoint/` (user unit `that-guy.service`,
 `:8186`, upstream llama-swap `:8180`). The brains (minicpm5, qwen4)
 resolve through llama-swap behind it.
 
+### The sheriff's skills (12-12)
+
+- **Docs (the librarian)**: `POST /v1/control/docs {op: "upload", name, text}`
+  chunks paragraph-wise (1200c/150o), embeds via nomic-embed, searches hybrid
+  BM25 + graph (`GET /v1/control/docs/search?q=`). Drop a .txt/.md anywhere on
+  the page — or a .pdf (pdftotext extracts server-side) — and it lands in the
+  knowledge base; top hits inject as evidence on relevant asks. `docs.py`,
+  stdlib only.
+- **The researcher**: `!research <topic>` (or `GET /v1/research?q=`) — SearXNG,
+  jina-reads the top pages (search-snippet fallback when jina flakes, seen
+  live 12-12), answers with numbered citations. Memory recall before, the
+  research lands in the ledger after — the researcher uses the memory systems.
+- **Web when he needs it**: the decider carries a web question (editable in
+  prompts.json) — needs-web asks (news, prices, releases, recent events)
+  trigger a live search and the evidence rides into the brain call.
+  `!search <q>` and `!read <url>` force it from any surface.
+- **Memory editing**: `POST /v1/control/memory {op: edit/delete/add}` merges
+  in place without shredding graph vectors; the page's lore & prompts panel
+  has a MEMORY tab (edit in place, `deleted: true` removes, index-less adds).
+  SOUL.md, prompts.json, docs.jsonl and memory.jsonl all auto-back-up on
+  write.
+
 **12-12 latency law**: light/standard asks go straight to no-think
 (the think-first call burned its budget and forced a retry every time);
 escalations are capped at 4096 no-think (a live 428s escalation forced

@@ -33,16 +33,16 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-TIMEOUT = 60
+TIMEOUT = 150  # 12-12: 60s timed out under llama-swap queueing -> silent fallbacks
 
 # The brain chain, chat lane first (owner rule 12-11: "is this coding then
 # qwen4, else hermes:4b" — general is the DEFAULT lane).
-BRAINS = ["hermes-4b", "qwen4"]
+BRAINS = ["minicpm5", "qwen4"]
 
 # depth -> thinking budget per brain + round fanout allowance
-DEPTH_BUDGETS = {"light":    {"qwen4": 1024, "hermes-4b": 2048, "rounds": 3},
-                 "standard": {"qwen4": 2048, "hermes-4b": 4096, "rounds": 6},
-                 "heavy":    {"qwen4": 4096, "hermes-4b": 6144, "rounds": 8}}
+DEPTH_BUDGETS = {"light":    {"qwen4": 1024, "minicpm5": 2048, "rounds": 3},
+                 "standard": {"qwen4": 2048, "minicpm5": 4096, "rounds": 6},
+                 "heavy":    {"qwen4": 4096, "minicpm5": 6144, "rounds": 8}}
 DEPTH_LEVELS = ["light", "standard", "heavy"]
 
 LANE_MIN_CONF = float(os.environ.get("THAT_GUY_ROUTE_MIN_CONF", "0.7"))
@@ -53,7 +53,7 @@ POST_CONFIRM = os.environ.get("THAT_GUY_POST_CONFIRM", "1") not in ("0", "false"
 # lineage itself — few-shot decision prompt, no-think — until the
 # fine-tuned D1 adapter exists (one lineage, two roles). Confidence is
 # model-typed for now; the systemone gates return when the adapter lands.
-MODEL_SYS1 = os.environ.get("THAT_GUY_DECIDER_MODEL", "hermes-4b")
+MODEL_SYS1 = os.environ.get("THAT_GUY_DECIDER_MODEL", "minicpm5")
 
 
 def _base() -> str:

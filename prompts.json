@@ -2,5 +2,6 @@
   "lane_instructions": "Is this ask fundamentally about code - writing, debugging, running, or explaining software, scripts or systems? Judge the ask alone.",
   "depth_instructions": "How much thinking and iteration does answering this ask deserve?",
   "on_ask_instructions": "Does this reply answer the ask that was given, not a nearby question?",
-  "complete_instructions": "Is the reply complete for the ask - not cut off, not a stub, not promising more later?"
+  "complete_instructions": "Is the reply complete for the ask - not cut off, not a stub, not promising more later?",
+  "web_instructions": "Does answering this ask need CURRENT web information (news, prices, releases, recent events, scores) that a local brain cannot know? Judge the ask alone."
 }

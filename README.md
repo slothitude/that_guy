@@ -163,6 +163,32 @@ now runs the goal-loop gate; the d1-2B llama-swap entry stays on demand
 like the rest of the retired pool. Confidence from the prompt-decider is
 model-typed; the closed-enum law returns in full when the adapter lands.
 
+**THE TWO PLUGS (owner 12-12, "Small plug is D1 - you have to get this"):**
+That Guy has two llm plugs. **Small = D1** — the decision model, system-1.
+Every gate in the harness is a d1-typed question fired at it (lane, depth,
+web, loop, on-ask, complete, lie), closed-enum, no-think, confidence = its
+own probability. Whatever LLM holds the Small plug BECOMES D1 — lineage:
+d1-2B → hermes-4b → minicpm5 (current holder). **Big = qwen4** — the coder:
+the coding lane and every escalation target; it never decides.
+
+**THE D1 DECIDES TO LOOP (owner 12-12: "the d1 just decides to loop - thats
+the rule"):** loop-or-not is a closed-enum question in the same ensemble
+(`loop_instructions` in prompts.json, criteria single/loop). D1 says loop →
+up to 3 gated self-correction cycles: draft → the same verify the ship uses
+→ fix exactly what the verdict flags → re-gate. The model never chooses its
+own bounds.
+
+**ESCALATION-ON-0.65 (owner 12-12):** escalation is for low-confidence
+(<0.65) or off-ask verdicts only — a confident on-ask answer ships even
+when the complete gate says partial (news asks ship first-pass ~73s).
+
+**PINOCCHIO (owner 12-12: "i want to be real"):** the verify ensemble
+carries a lie question — fabricated vs truthful. A fabricated reply NEVER
+ships first-pass: it escalates, and the nose grows — every detected lie is
+counted per brain in the ledger and the smart index. Realness is tracked
+with it: honest ships vs fabrications (currently 102:0 — verdict "a real
+boy"). The Wish is seeded in SOUL.md, his to rewrite.
+
 Backends: `d1` (default, d1-2B → d1-omni escalation) · `d1_omni` (pinned) ·
 `rules` (deterministic, the ONLY fallback) · `llm` (wordier, off-chain) ·
 `auto` (default: d1 when up, rules when not). Env: `THAT_GUY_LLM_URL`,
@@ -201,8 +227,9 @@ GSCL stages 2–6 invisibly:
   the post router cannot retract a half-shipped answer.
 
 Lives at Lappy `~/that_guy-endpoint/` (user unit `that-guy.service`,
-`:8186`, upstream llama-swap `:8180`). The brains (minicpm5, qwen4)
-resolve through llama-swap behind it.
+`:8186`, upstream llama-swap `:8180`). Two plugs behind it: **Small**
+(minicpm5 = D1, the decision model + general lane) and **Big** (qwen4, the
+coder).
 
 ### The GUI (12-12)
 

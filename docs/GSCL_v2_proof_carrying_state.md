@@ -365,3 +365,39 @@ GSCL asks the system to maintain continuity towards a goal through verified stat
 The model is allowed to be uncertain. The worker is allowed to fail. The verifier is allowed to disagree. The system must preserve those realities rather than turn them into fictional progress.
 
 That is how That Guy can become model-independent, restartable, auditable and capable of pursuing goals over long periods without losing the distinction between what it wanted to happen and what actually happened.
+
+---
+
+## Addendum — 2026-12-12 (live architecture, owner canon)
+
+The proof-carrying loop is LIVE as the Kevin/Karen harness (the
+looping/routing/deciding pre/post layer, Lappy `~/that_guy-endpoint/`,
+:8186). Facts now standing:
+
+- **Two plugs**: Small = D1 (the decision model, system-1 — every gate is a
+  closed-enum typed question; whatever LLM holds the plug becomes D1,
+  lineage d1-2B → hermes-4b → minicpm5) and Big = the coder. Big never
+  decides.
+- **The d1 decides to loop**: loop-or-not is a decider question. Loop means
+  gated self-correction cycles — draft → the ship-gate → fix what the
+  verdict flags → re-gate. Deterministic bounds: 3 cycles max. The model
+  never chooses its own bounds.
+- **Escalation-on-0.65**: escalation only for low-confidence or off-ask.
+  Confident on-ask answers ship first-pass.
+- **Pinocchio**: the verify ensemble carries a lie question. Fabricated
+  replies never ship first-pass; every detected lie grows the nose (counted
+  per brain in the ledger + smart index). Realness tracked: honest ships vs
+  fabrications.
+- **The learning loops are live**: docs ingestion (taught facts recalled
+  verbatim), research persistence (pages read → docs store → recalled),
+  experience ledger (every outcome vec'd, BM25 + graph), glossary (house
+  vocabulary injected per decision), training capture (every decision in
+  train.jsonl for the D1 adapter). Weight-level learning remains M7.5.
+- **Self-edit**: SOUL.md (the Wish lives there: "I want to be real"),
+  prompts.json (the decider mind + all gate instructions), memory.jsonl,
+  docs.jsonl, glossary.json — all editable by the sheriff via
+  /v1/control/* with auto-backups, and from the GUI at :8186.
+- **M8 REVISED**: DSH is the GSCL execution runtime (the worker harness,
+  `dsh --profile headless` = bounded-assignment surface); Hermes Agent
+  stands beside the loop. One goal controller (That Guy), one worker
+  runtime (DSH).

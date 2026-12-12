@@ -25,6 +25,7 @@ import json
 import math
 import os
 import re
+import time
 import urllib.request
 
 EMBED_MODEL = os.environ.get("THAT_GUY_EMBED_MODEL", "nomic-embed")
@@ -38,6 +39,8 @@ RECALL_K = 5
 
 _vecs: dict[int, list[float]] = {}   # entry index -> embedding (session cache)
 _embed_ok = True
+_embed_retry_at = 0.0   # self-healing lane: 60s cooldown after a failure,
+                        # never a permanent latch (news/ingest need it)
 
 
 def tokenize(text: str) -> list[str]:
@@ -52,21 +55,24 @@ def _cos(a: list[float], b: list[float]) -> float:
 
 
 def embed(texts: list[str]) -> list[list[float]] | None:
-    """Embeddings from llama-swap; None when the lane is down (honest)."""
-    global _embed_ok
-    if not _embed_ok:
+    """Embeddings from llama-swap; None when the lane is down (honest).
+    A failure cools the lane down for 60s - it self-heals, because the
+    first embed after a llama-swap model swap often times out."""
+    global _embed_ok, _embed_retry_at
+    if not _embed_ok and time.time() < _embed_retry_at:
         return None
     try:
         body = json.dumps({"model": EMBED_MODEL, "input": texts}).encode()
         req = urllib.request.Request(EMBED_URL, data=body,
                                      headers={"Content-Type": "application/json"},
                                      method="POST")
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with urllib.request.urlopen(req, timeout=45) as r:
             data = json.loads(r.read().decode())["data"]
         _embed_ok = True
         return [d["embedding"] for d in data]
     except Exception:
-        _embed_ok = False   # stop hammering a down lane until process restart
+        _embed_ok = False
+        _embed_retry_at = time.time() + 60
         return None
 
 
@@ -112,7 +118,7 @@ def recall(query: str, entries: list[dict], k: int = RECALL_K,
         hits[i] = None
     mode = "bm25"
     vecs = embedder or embed
-    if use_graph and entries and all(isinstance(e.get("vec"), list) for e in entries):
+    if use_graph and entries and any(isinstance(e.get("vec"), list) for e in entries):
         qv = (vecs([query]) or [None])[0] if vecs else None
         if qv:
             mode = "bm25+graph"

@@ -220,6 +220,34 @@ resolve through llama-swap behind it.
   prompts.json) — needs-web asks (news, prices, releases, recent events)
   trigger a live search and the evidence rides into the brain call.
   `!search <q>` and `!read <url>` force it from any surface.
+- **News (AU feeds)**: `!news` (or `POST /v1/control/docs {op: "news"}`,
+  GUI button) pulls the rsscatalog.com Australian feeds (9News, ABC,
+  Guardian AU, Crikey, Canberra Times, PerthNow + 8 more), ingests them as
+  chunked+embedded knowledge, and summarizes through the pipeline. Research
+  stop rule is DETERMINISTIC (owner 12-12: "why let the model decide"):
+  two pages of real content serve the goal, under that one lead round,
+  two rounds max — and the collected evidence is actually fed to the
+  synthesis brain (it was collected and then never shown — fixed 12-12).
+- **jina-reader note**: the container's main port (:8898) is HTTP/2
+  prior-knowledge only — urllib gets instant empties/BadStatusLine. The
+  endpoint reads via the HTTP/1.1 alternative server (:8899). The embed
+  lane self-heals (60s cooldown after a failure — the first embed after a
+  llama-swap model swap often times out) and embeds ONE chunk per call
+  (the embedding slot 500s on multi-doc batches).
+- **News (AU feeds)**: `!news` (or `POST /v1/control/docs {op: "news"}`,
+  GUI button) pulls the rsscatalog.com Australian feeds (9News, ABC,
+  Guardian AU, Crikey, Canberra Times, PerthNow + 8 more), ingests them as
+  chunked+embedded knowledge, and summarizes through the pipeline. Research
+  stop rule is DETERMINISTIC (owner 12-12: "why let the model decide"):
+  two pages of real content serve the goal, under that one lead round,
+  two rounds max — and the collected evidence is actually fed to the
+  synthesis brain (it was collected and then never shown — fixed 12-12).
+- **jina-reader note**: the container's main port (:8898) is HTTP/2
+  prior-knowledge only — urllib gets instant empties/BadStatusLine. The
+  endpoint reads via the HTTP/1.1 alternative server (:8899). The embed
+  lane self-heals (60s cooldown after a failure — the first embed after a
+  llama-swap model swap often times out) and embeds ONE chunk per call
+  (the embedding slot 500s on multi-doc batches).
 - **Memory editing**: `POST /v1/control/memory {op: edit/delete/add}` merges
   in place without shredding graph vectors; the page's lore & prompts panel
   has a MEMORY tab (edit in place, `deleted: true` removes, index-less adds).

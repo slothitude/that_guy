@@ -270,6 +270,20 @@ The looping/routing/deciding harness is christened **Kevin/Karen**
   1300 chars — nomic's ~512-token context 500s past it (chunk 17's raw
   HTML href blobs were token-dense enough to blow it; news ingest now
   strips HTML before storing).
+- **Glossary + appendices + smart index (12-12)**: `glossary.json` (house
+  vocabulary — Kevin/Karen, the brains, the ledger…) is injected into every
+  ask so the sheriff always shares your vocabulary; `appendices.json`
+  (curated long-form reference) attaches by BM25 match when the ask touches
+  it; `GET /v1/control/memory/index` computes the smart index over the
+  ledger + docs — top topics, per-day counts, sources, glossary/appendix
+  sizes. All editable in the GUI (GLOSSARY / APPENDICES / INDEX tabs) and
+  via `/v1/control/glossary` + `/v1/control/appendices`; auto-backups on
+  write.
+- **Escalation-on-0.65 (owner ruling 12-12)**: escalation is for
+  low-confidence (<0.65) or off-ask verdicts only — a confident on-ask
+  answer ships even when the complete gate says partial. News asks now
+  ship first-pass (~73s) instead of double-verifying into escalation
+  (~126s).
 - **Memory editing**: `POST /v1/control/memory {op: edit/delete/add}` merges
   in place without shredding graph vectors; the page's lore & prompts panel
   has a MEMORY tab (edit in place, `deleted: true` removes, index-less adds).

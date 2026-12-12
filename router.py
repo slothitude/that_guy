@@ -333,6 +333,12 @@ def post_verify(ask: str, answer: str) -> dict:
         return (good and conf is not None and conf >= POST_MIN_CONF), conf
 
     ship, conf = _score(on_ask, complete)
+    # ESCALATION-ON-0.65 (owner 12-12): escalation is for LOW-CONFIDENCE or
+    # off-ask verdicts only. A confident on-ask answer ships even when the
+    # complete gate says partial - the consumer sees it as-is, honestly.
+    if not ship and on_ask["level"] == "on-ask" \
+            and conf is not None and conf >= 0.65:
+        ship = True
     if not ship and POST_CONFIRM:
         try:
             on_ask2, complete2 = _ask_verify(ask, answer)

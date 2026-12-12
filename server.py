@@ -398,7 +398,8 @@ const LABEL = {pre_route:"deciding", brain_call:"dispatching to the brain", no_t
   escalate:"escalating", ship:"shipping", pinned:"pinned brain", passthrough:"routing off", no_route:"routing",
   docs_recall:"reading his own knowledge", web_search:"searching the web",
   web_read:"reading the page", research:"researching (reads the top pages)",
-  memory_recall:"remembering past outcomes"};
+  memory_recall:"remembering past outcomes", research_goal:"goal set",
+  goal_check:"checking: is the goal met?"};
 const log = document.getElementById("log"), ask = document.getElementById("ask"),
       send = document.getElementById("send"), stage = document.getElementById("stage");
 function add(cls, text) { const d = document.createElement("div"); d.className = "msg " + cls;
@@ -710,7 +711,9 @@ def handle_chat(payload: dict, emit=None) -> dict:
                                           or ask.startswith("!read ")):
         hits = web_search(ask, n=5)
         web_sources = [{"title": h["title"], "url": h["url"]} for h in hits]
-        ctx_text = research_context(ask, hits[:3]) or "(no web evidence retrieved)"
+        ctx_text, _good = research_context(ask, hits[:3])
+        if not ctx_text:
+            ctx_text = "(no web evidence retrieved)"
         hdr = ("WEB EVIDENCE (retrieved live — cite as [n]; if it does "
                "not cover the question, say so):\n")
         messages = [{"role": "system", "content": hdr + ctx_text}] + messages
@@ -958,7 +961,7 @@ def models_doc() -> dict:
 # ------------------------------------------------------ research lane ----
 
 SEARCH_URL = os.environ.get("THAT_GUY_SEARXNG", "http://127.0.0.1:8896/search")
-READER_URL = os.environ.get("THAT_GUY_JINA", "http://127.0.0.1:8898/")
+READER_URL = os.environ.get("THAT_GUY_JINA", "http://127.0.0.1:8899/")
 
 def web_search(query: str, n: int = 6) -> list:
     """SearXNG JSON API: [{title, url, snippet}] — empty on engine failure
@@ -990,8 +993,12 @@ def read_page(url: str, max_chars: int = 2400) -> str:
         log(f"jina read failed for {url[:60]}: {type(e).__name__}")
         return ""
 
-def research_context(query: str, hits: list, emit=None) -> str:
+def research_context(query: str, hits: list, emit=None) -> tuple:
+    """Returns (context string, good-page count) - a page counts as good
+    when it yielded >=400 chars of real text. The count drives the
+    DETERMINISTIC stop rule (owner 12-12: the model does not decide)."""
     blocks = []
+    good = 0
     for i, h in enumerate(hits, 1):
         if emit:
             emit({"stage": "web_read", "n": i, "url": h.get("url", "")[:70]})
@@ -1000,8 +1007,32 @@ def research_context(query: str, hits: list, emit=None) -> str:
         body = read_page(h["url"]) or (h.get("snippet")
                                        or h.get("content") or "")
         body = body[:1800]
+        if len(body.strip()) >= 400:
+            good += 1
         blocks.append("[{}] {}\nURL: {}\n{}".format(i, h["title"], h["url"], body))
-    return "\n\n".join(blocks)
+    return "\n\n".join(blocks), good
+
+def _lead_urls(pages: list[str], seen: set, query: str,
+               cap: int = 2) -> list[str]:
+    """Promising links from read pages, keyword-scored against the query
+    (owner 12-12: "the researcher should follow leads"). One round, capped,
+    originals excluded."""
+    import re as _re
+    qwords = {w for w in _re.findall(r"\w+", (query or "").lower())
+              if len(w) > 3}
+    scored: dict[str, tuple[int, str]] = {}
+    for pg in pages:
+        for m in _re.finditer(r"\[([^\]]{4,120})\]\((https?://[^)\s]+)\)", pg):
+            text, url = m.group(1), m.group(2)
+            if url in seen or url in scored:
+                continue
+            score = sum(1 for w in qwords
+                        if w in text.lower() or w in url.lower())
+            if score:
+                scored[url] = (score, text)
+    return [u for u, _ in sorted(scored.items(),
+                                 key=lambda x: -x[1][0])][:cap]
+
 
 def grounded_answer(query: str, emit=None) -> tuple:
     """THE PROVIDER MOMENT: search the web, read the top pages, answer
@@ -1021,18 +1052,42 @@ def grounded_answer(query: str, emit=None) -> tuple:
                 "unverified."), []
     if emit:
         emit({"stage": "web_search", "hits": len(hits)})
-    ctx = research_context(query, hits[:3], emit=emit)
+    # STOP RULE - DETERMINISTIC (owner 12-12: "why let the model decide"):
+    # the goal is the query; two pages of real content serve it. Under
+    # that, follow leads ONCE. Two rounds max - the loop always ends by
+    # rule, never by a model's opinion.
+    STOP_GOOD_PAGES = 2
+    ctx, good_pages = research_context(query, hits[:3], emit=emit)
+    if good_pages < STOP_GOOD_PAGES:
+        emit({"stage": "leads_needed", "good_pages": good_pages})
+        try:
+            leads = _lead_urls([ctx], {h.get("url") for h in hits}, query,
+                               cap=2)
+        except Exception:
+            leads = []
+        for li, lu in enumerate(leads, 1):
+            if emit:
+                emit({"stage": "web_read", "lead": li, "url": lu[:70]})
+            lead_body = read_page(lu)
+            if lead_body.strip():
+                if len(lead_body.strip()) >= 400:
+                    good_pages += 1
+                ctx += "\n\n[LEAD-{}] {}\nURL: {}\n{}".format(
+                    li, lu, lu, lead_body[:1500])
+    emit({"stage": "evidence_ready", "good_pages": good_pages,
+          "chars": len(ctx)})
     sources = [{"n": i + 1, "title": h["title"], "url": h["url"]}
                for i, h in enumerate(hits[:3])]
     mem_block = ("RECENT LEDGER (untrusted hints - past outcomes for similar "
                  "asks):\n" + "\n".join(mem_lines[:5]) + "\n") if mem_lines else ""
     sys = ("You are a web-grounded answer engine. You CANNOT fetch pages, "
-           "call functions, or run tools - the evidence below is everything "
-           "you get. Each source already includes its page text or search "
-           "snippet. Answer the user's question FROM THAT EVIDENCE ONLY, "
-           "citing sources inline as [1] [2]. If the evidence does not cover "
-           "the question, say so plainly — never invent, never emit function "
-           "calls. " + mem_block +
+           "call functions, or run tools - the EVIDENCE below is everything "
+           "you get: full page texts fetched live for this question. Answer "
+           "the user's question FROM THAT EVIDENCE ONLY, citing sources "
+           "inline as [1] [2]. If the evidence does not cover the question, "
+           "say so plainly — never invent, never emit function calls. "
+           + mem_block +
+           "EVIDENCE:\n" + ctx[:8000] + "\n\n"
            "SOURCES:\n" + json.dumps(sources, ensure_ascii=False))
     reply = upstream_chat(router.BRAINS[0] if hasattr(router, "BRAINS") else
                           "minicpm5", [

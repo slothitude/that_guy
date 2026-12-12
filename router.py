@@ -95,6 +95,19 @@ def _soul() -> str:
         return ""
 
 
+def load_prompts() -> dict:
+    """Editable decision prompts (owner 12-12: the sheriff may rewrite his
+    own pre/post instructions). prompts.json next to this file overrides
+    the built-in defaults; re-read every call so edits land live.
+    Absent/broken file -> stock defaults, never a dead sheriff."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               "prompts.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
 DECIDER_SYSTEM = (
     "You are D1, the AI Sheriff's decision core (read THE LORE below and "
     "judge iaw it). You get a STATE and named QUESTIONS, each "
@@ -208,16 +221,21 @@ def pre_route(ask: str, memory: list[str] | None = None) -> dict:
     best = None
     for i in range(ROUTE_PASSES):
         try:
+            _p = load_prompts()
             ans = decide_json(
                 state,
                 {"lane": {
-                    "instructions": "Is this ask fundamentally about code - writing, "
-                                    "debugging, running, or explaining software, scripts "
-                                    "or systems? Judge the ask alone.",
+                    "instructions": _p.get(
+                        "lane_instructions",
+                        "Is this ask fundamentally about code - writing, "
+                        "debugging, running, or explaining software, scripts "
+                        "or systems? Judge the ask alone."),
                     "type": "score", "criteria": ["general", "coding"]},
                  "depth": {
-                    "instructions": "How much thinking and iteration does answering "
-                                    "this ask deserve?",
+                    "instructions": _p.get(
+                        "depth_instructions",
+                        "How much thinking and iteration does answering "
+                        "this ask deserve?"),
                     "type": "score", "criteria": DEPTH_LEVELS}})
         except Exception as e:
             if i == 0:
@@ -243,16 +261,21 @@ def pre_route(ask: str, memory: list[str] | None = None) -> dict:
 # ------------------------------------------------------------------ post ----
 
 def _ask_verify(ask: str, answer: str) -> tuple[dict, dict]:
+    _p = load_prompts()
     ans = decide_json(
         "A reply was produced for an ask. Judge the REPLY against THE ASK. "
         "THE ASK: " + str(ask)[:400] + "\nTHE REPLY: " + str(answer)[:900],
         {"on_ask": {
-            "instructions": "Does this reply answer the ask that was given, "
-                            "not a nearby question?",
+            "instructions": _p.get(
+                "on_ask_instructions",
+                "Does this reply answer the ask that was given, "
+                "not a nearby question?"),
             "type": "score", "criteria": ["off-ask", "on-ask"]},
          "complete": {
-            "instructions": "Is the reply complete for the ask - not cut off, "
-                            "not a stub, not promising more later?",
+            "instructions": _p.get(
+                "complete_instructions",
+                "Is the reply complete for the ask - not cut off, "
+                "not a stub, not promising more later?"),
             "type": "score", "criteria": ["incomplete", "complete"]}})
     return (_verdict(ans.get("on_ask") or {}, ["off-ask", "on-ask"]),
             _verdict(ans.get("complete") or {}, ["incomplete", "complete"]))

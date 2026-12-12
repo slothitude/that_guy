@@ -321,6 +321,9 @@ def recall_memory(query: str, limit: int = 8) -> list[str]:
 
 # ------------------------------------------------------------ routing ----
 
+import os as _os
+BASE = _os.path.dirname(_os.path.abspath(__file__))
+
 CHAT_PAGE = r"""<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -341,9 +344,38 @@ CHAT_PAGE = r"""<!doctype html>
   #ask:focus { outline:1px solid #4a7fb5; }
   button { background:#2d4a6b; color:#fff; border:0; border-radius:10px; padding:10px 18px; font:inherit; cursor:pointer; }
   button:disabled { opacity:.5; }
+  #edit { margin-left:auto; background:#1f2228; color:#8a8f98; border:1px solid #2a2e35; padding:4px 10px; font-size:12px; border-radius:8px; }
+  #edit:hover { color:#e8e6e3; }
+  #ov { position:fixed; inset:0; background:rgba(0,0,0,.55); display:none;
+        align-items:center; justify-content:center; }
+  #ov.open { display:flex; }
+  #panel { background:#1a1d22; border:1px solid #2a2e35; border-radius:14px;
+           width:min(760px, 92vw); height:min(560px, 90vh); display:flex;
+           flex-direction:column; padding:16px; gap:10px; }
+  #panel .row { display:flex; gap:8px; align-items:center; }
+  #panel textarea { flex:1; background:#14161a; color:#e8e6e3;
+                    border:1px solid #2a2e35; border-radius:10px;
+                    font:13px ui-monospace,monospace; padding:10px; resize:none; }
+  #panel .key { width:220px; background:#14161a; color:#e8e6e3;
+                border:1px solid #2a2e35; border-radius:8px; padding:6px 10px;
+                font:12px ui-monospace,monospace; }
+  #panel .tab { background:#1f2228; color:#8a8f98; border:1px solid #2a2e35;
+                padding:5px 12px; border-radius:8px; font-size:12px; cursor:pointer; }
+  #panel .tab.on { color:#e8e6e3; border-color:#4a7fb5; }
+  #edstat { color:#7fb069; font:12px ui-monospace,monospace; min-width:150px; }
 </style></head>
 <body>
-<header><h1>That Guy</h1><span class="sub">GSCL pre/post harness &middot; minicpm5 / qwen4 &middot; :8186</span></header>
+<header><h1>That Guy</h1><span class="sub">GSCL pre/post harness &middot; minicpm5 / qwen4 &middot; :8186</span><button id="edit" title="edit the sheriff's own lore and decision gates">lore &amp; prompts</button></header>
+<div id="ov"><div id="panel">
+  <div class="row"><button class="tab on" id="tab_lore">LORE (SOUL.md)</button>
+    <button class="tab" id="tab_prompts">PROMPTS (pre/post gates)</button>
+    <span style="flex:1"></span>
+    <input class="key" id="edkey" type="password" placeholder="control key (if set)">
+    <button id="edload">Load</button><button id="edsave">Save</button>
+    <button id="close">x</button></div>
+  <textarea id="edtext" spellcheck="false"></textarea>
+  <div class="row"><span id="edstat">the sheriff may rewrite his own lore and gates - edits land on the next decision</span></div>
+</div></div>
 <div id="log"></div>
 <div id="stage"></div>
 <div id="strip"><input id="ask" placeholder="Ask the sheriff&hellip;" autocomplete="off"><button id="send">Send</button></div>
@@ -396,6 +428,44 @@ async function go() {
 send.onclick = go;
 ask.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
 ask.focus();
+
+// --- the sheriff's own editor: lore (SOUL.md) + pre/post decision gates
+const ov = document.getElementById("ov"), edtext = document.getElementById("edtext"),
+      edkey = document.getElementById("edkey"), edstat = document.getElementById("edstat");
+let tab = "lore";
+edkey.value = localStorage.getItem("tg_key") || "";
+edkey.addEventListener("change", () => localStorage.setItem("tg_key", edkey.value));
+function hdr() { const k = edkey.value.trim();
+  return k ? {"Authorization": "Bearer " + k} : {}; }
+function setTab(t) { tab = t;
+  document.getElementById("tab_lore").classList.toggle("on", t === "lore");
+  document.getElementById("tab_prompts").classList.toggle("on", t === "prompts");
+  edload(); }
+document.getElementById("tab_lore").onclick = () => setTab("lore");
+document.getElementById("tab_prompts").onclick = () => setTab("prompts");
+document.getElementById("edit").onclick = () => { ov.classList.add("open"); setTab(tab); };
+document.getElementById("close").onclick = () => ov.classList.remove("open");
+async function edload() {
+  const r = await fetch("/v1/control/" + tab, {headers: hdr()});
+  if (r.status === 401) { edstat.textContent = "denied - set the control key"; return; }
+  const d = await r.json();
+  edtext.value = tab === "lore" ? (d.lore ?? "")
+                                : JSON.stringify(d.prompts ?? {}, null, 2);
+  edstat.textContent = "loaded " + tab;
+}
+document.getElementById("edload").onclick = edload;
+document.getElementById("edsave").onclick = async () => {
+  let body;
+  try {
+    body = tab === "lore" ? {text: edtext.value}
+                          : {prompts: JSON.parse(edtext.value)};
+  } catch (e) { edstat.textContent = "bad JSON: " + e.message; return; }
+  const r = await fetch("/v1/control/" + tab, {method:"POST",
+    headers: {...hdr(), "Content-Type":"application/json"},
+    body: JSON.stringify(body)});
+  edstat.textContent = tab + ": " + (r.ok ? "SAVED - live on the next decision"
+                                          : "denied (" + r.status + ")");
+};
 </script></body></html>
 """
 
@@ -818,6 +888,26 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/v1/control/counters":
             with _lock:
                 self._send(200, _counters)
+        elif path == "/v1/control/lore":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                lore = open(os.path.join(BASE, "SOUL.md"),
+                            encoding="utf-8").read()
+            except FileNotFoundError:
+                lore = ""
+            self._send(200, {"lore": lore})
+        elif path == "/v1/control/prompts":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                prompts = json.load(open(os.path.join(BASE, "prompts.json"),
+                                         encoding="utf-8"))
+            except Exception:
+                prompts = {}
+            self._send(200, {"prompts": prompts})
         elif path == "/v1/control/memory":
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",
@@ -1007,6 +1097,38 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                 else:
                     self._send(502, err)
+        if path in ("/v1/control/lore", "/v1/control/prompts"):
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                update = self._body()
+            except Exception as e:
+                return self._send(400, {"error": {"message": f"bad body: {e}",
+                                                  "type": "invalid_request_error"}})
+            target = os.path.join(BASE, "SOUL.md" if path.endswith("lore")
+                                  else "prompts.json")
+            if os.path.exists(target):
+                import shutil
+                shutil.copy2(target, target + ".bak-"
+                             + time.strftime("%Y%m%d-%H%M%S"))
+            if path.endswith("lore"):
+                text = str(update.get("text") or "")
+                with open(target, "w", encoding="utf-8") as f:
+                    f.write(text)
+                log(f"LORE EDITED ({len(text)} chars) — the sheriff rewrites "
+                    f"his own lore")
+            else:
+                prompts = update.get("prompts")
+                if not isinstance(prompts, dict):
+                    return self._send(400, {"error": {
+                        "message": "prompts must be an object",
+                        "type": "invalid_request_error"}})
+                with open(target, "w", encoding="utf-8") as f:
+                    json.dump(prompts, f, indent=2, ensure_ascii=False)
+                log(f"PROMPTS EDITED ({len(prompts)} keys) — the sheriff "
+                    f"rewrites his own decision gates")
+            self._send(200, {"ok": True, "path": target})
         if path == "/v1/control/settings":
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",

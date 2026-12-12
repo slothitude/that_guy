@@ -353,19 +353,8 @@ CHAT_PAGE = r"""<!doctype html>
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; overflow: hidden; }
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    background: var(--bg-main);
-    color: var(--text-primary);
-    display: flex;
-  }
-  .sidebar {
-    width: 260px; min-width: 260px;
-    background: var(--bg-sidebar);
-    display: flex; flex-direction: column;
-    padding: 10px;
-    transition: margin-left 0.25s ease;
-  }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background: var(--bg-main); color: var(--text-primary); display: flex; }
+  .sidebar { width: 260px; min-width: 260px; background: var(--bg-sidebar); display: flex; flex-direction: column; padding: 10px; transition: margin-left 0.25s ease; }
   .sidebar.collapsed { margin-left: -260px; }
   .sidebar-top { display: flex; align-items: center; justify-content: space-between; padding: 4px 2px 12px 2px; }
   .icon-btn { background: none; border: none; color: var(--text-secondary); cursor: pointer; padding: 8px; border-radius: 8px; display: flex; align-items: center; justify-content: center; transition: background 0.15s; }
@@ -405,7 +394,21 @@ CHAT_PAGE = r"""<!doctype html>
   .msg.user .bubble { background: var(--bg-user-msg); padding: 10px 18px; border-radius: 20px; max-width: 75%; font-size: 15px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
   .msg.assistant { align-items: flex-start; }
   .assistant-avatar { width: 30px; height: 30px; border-radius: 50%; border: 1.5px solid var(--text-secondary); display: flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 2px; font-size: 12px; font-weight: 700; color: var(--text-secondary); }
-  .msg.assistant .content { font-size: 15px; line-height: 1.7; padding-top: 3px; white-space: pre-wrap; word-break: break-word; }
+  .msg.assistant .content { font-size: 15px; line-height: 1.7; padding-top: 3px; word-break: break-word; }
+  .content h1, .content h2, .content h3, .content h4 { margin: 14px 0 6px; line-height: 1.3; }
+  .content h1 { font-size: 21px; } .content h2 { font-size: 18px; }
+  .content h3 { font-size: 16px; } .content h4, .content h5, .content h6 { font-size: 15px; }
+  .content p { margin: 0 0 8px; }
+  .content ul, .content ol { margin: 6px 0 10px 22px; }
+  .content li { margin: 2px 0; }
+  .content pre.codeblock { background: #0d0d0d; border: 1px solid #2a2e35; border-radius: 10px; padding: 12px; overflow-x: auto; margin: 10px 0; font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.5; }
+  .content code.ic { background: #1a1d22; border: 1px solid #2a2e35; border-radius: 5px; padding: 1px 5px; font: 13px ui-monospace, monospace; }
+  .content blockquote { border-left: 3px solid #4a5568; margin: 8px 0; padding: 2px 12px; color: var(--text-secondary); }
+  .content a { color: #6aa9ff; }
+  .content hr { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
+  .content table { border-collapse: collapse; margin: 8px 0; font-size: 14px; }
+  .content th, .content td { border: 1px solid var(--border); padding: 5px 10px; text-align: left; }
+  .content th { background: #1a1d22; }
   .stage-line { font: 12px ui-monospace, monospace; color: var(--text-muted); padding: 2px 0 6px 0; }
   .typing-dots { display: inline-flex; gap: 4px; padding: 8px 0; }
   .typing-dots span { width: 7px; height: 7px; border-radius: 50%; background: var(--text-secondary); animation: bounce 1.2s infinite; }
@@ -522,6 +525,58 @@ CHAT_PAGE = r"""<!doctype html>
   <div class="row"><span id="edstat">the sheriff may rewrite his own lore, gates and memory - edits land on the next decision</span></div>
 </div></div>
 <script>
+// ---------- markdown (self-contained; emojis pass through untouched) ----------
+function escHtml(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+function mdRender(src) {
+  if (!src) return "";
+  let text = escHtml(src);
+  const slots = [];
+  // fenced code blocks first, protected in slots
+  text = text.replace(/```([^\n`]*)\n([\s\S]*?)(?:```|$)/g, (m, lang, code) => {
+    const i = slots.length;
+    slots.push('<pre class="codeblock">' + (lang ? '<div style="color:#8a8f98;font-size:11px;margin-bottom:6px">' + lang + "</div>" : "") + "<code>" + code.replace(/\n$/, "") + "</code></pre>");
+    return "\x00SLOT" + i + "\x00";
+  });
+  // tables: | a | b | rows (separator row of --- skipped)
+  text = text.replace(/(?:^|\n)((?:\|[^\n]+\|\n)+)/g, (m, tbl) => {
+    const rows = tbl.trim().split("\n").map(r => r.trim()).filter(r => r);
+    if (rows.length < 2 || !/^([\s|:-]+)$/.test(rows[1])) return m;
+    const cells = r => r.replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+    const head = cells(rows[0]);
+    let html = "<table><thead><tr>" + head.map(c => "<th>" + c + "</th>").join("") + "</tr></thead><tbody>";
+    for (const r of rows.slice(2)) html += "<tr>" + cells(r).map(c => "<td>" + c + "</td>").join("") + "</tr>";
+    return html + "</tbody></table>";
+  });
+  // headings
+  text = text.replace(/^###### (.*)$/gm, "<h6>$1</h6>");
+  text = text.replace(/^##### (.*)$/gm, "<h5>$1</h5>");
+  text = text.replace(/^#### (.*)$/gm, "<h4>$1</h4>");
+  text = text.replace(/^### (.*)$/gm, "<h3>$1</h3>");
+  text = text.replace(/^## (.*)$/gm, "<h2>$1</h2>");
+  text = text.replace(/^# (.*)$/gm, "<h1>$1</h1>");
+  text = text.replace(/^---+$/gm, "<hr>");
+  // blockquote
+  text = text.replace(/^&gt; ?(.*)$/gm, "<blockquote>$1</blockquote>");
+  // unordered + ordered lists
+  text = text.replace(/(?:^|\n)((?:[*-] .+(?:\n|$))+)/g, m => {
+    const items = m.trim().split("\n").map(l => l.replace(/^[-*] /, ""));
+    return "\n<ul>" + items.map(i => "<li>" + i + "</li>").join("") + "</ul>\n";
+  });
+  text = text.replace(/(?:^|\n)((?:\d+\. .+(?:\n|$))+)/g, m => {
+    const items = m.trim().split("\n").map(l => l.replace(/^\d+\. /, ""));
+    return "\n<ol>" + items.map(i => "<li>" + i + "</li>").join("") + "</ol>\n";
+  });
+  // inline: code, bold, italic, strikethrough, links
+  text = text.replace(/`([^`\n]+)`/g, "<code class='ic'>$1</code>");
+  text = text.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  text = text.replace(/(^|[\s(])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  text = text.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+  text = text.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  // restore code slots
+  text = text.replace(/\x00SLOT(\d+)\x00/g, (m, i) => slots[+i]);
+  return text.replace(/\n{2,}/g, "<br><br>").replace(/\n/g, "<br>");
+}
+
 // ---------- state ----------
 let chats = JSON.parse(localStorage.getItem("tg_chats") || "[]");
 let activeChatId = null;
@@ -581,7 +636,7 @@ function renderMessages() {
   msgs.innerHTML = "";
   chat.messages.forEach(m => {
     if (m.role === "user") msgs.appendChild(userBubble(m.text));
-    else msgs.appendChild(assistantBubble(m.text));
+    else { const b = assistantBubble(); b.querySelector(".content").innerHTML = mdRender(m.text); msgs.appendChild(b); }
   });
   scrollDown();
 }
@@ -594,14 +649,11 @@ function userBubble(text) {
   div.appendChild(b);
   return div;
 }
-function assistantBubble(text) {
+function assistantBubble() {
   const div = document.createElement("div");
   div.className = "msg assistant";
   div.innerHTML = `<div class="assistant-avatar">TG</div>
-    <div style="flex:1;min-width:0">
-      <div class="content"></div>
-    </div>`;
-  div.querySelector(".content").textContent = text || "";
+    <div style="flex:1;min-width:0"><div class="content"></div></div>`;
   return div;
 }
 
@@ -625,7 +677,7 @@ const STAGE_LABEL = {pre_route:"deciding", brain_call:"dispatching to the brain"
   research:"researching (reads the top pages)", news_pull:"pulling AU news feeds",
   memory_recall:"remembering past outcomes", research_goal:"goal set",
   goal_check:"checking: is the goal met?", leads_needed:"not enough - following leads",
-  evidence_ready:"evidence ready"};
+  evidence_ready:"evidence ready", news_archive:"answering from the ingested news"};
 function sendMessage() {
   const input = document.getElementById("input");
   const text = input.value.trim();
@@ -666,6 +718,11 @@ async function streamResponse(chat) {
     content = contentEl.querySelector(".content");
     stageEl.remove();
   };
+  let lastRender = 0;
+  const renderLive = () => {
+    const now = Date.now();
+    if (now - lastRender > 90) { lastRender = now; content.innerHTML = mdRender(full); scrollDown(); }
+  };
   try {
     const res = await fetch("/v1/chat/completions", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -698,12 +755,12 @@ async function streamResponse(chat) {
             if (d.reasoning_content && verbose) {
               ensureBubble();
               full += "\n" + d.reasoning_content;
-              content.textContent = full; scrollDown();
+              renderLive();
             }
             if (d.content) {
               ensureBubble();
               full += d.content;
-              content.textContent = full; scrollDown();
+              renderLive();
             }
           } catch (e) {}
         }
@@ -711,6 +768,7 @@ async function streamResponse(chat) {
     }
     ensureBubble();
     content.classList.remove("cursor-blink");
+    content.innerHTML = mdRender(full);
     const cEl = contentEl.querySelector(".stage-line"); if (cEl) cEl.textContent = "";
     chat.messages.push({ role: "assistant", text: full });
   } catch (err) {
@@ -718,7 +776,7 @@ async function streamResponse(chat) {
     ensureBubble();
     content.classList.remove("cursor-blink");
     full = "⚠ " + err.message;
-    content.textContent = full;
+    content.innerHTML = mdRender(full);
     chat.messages.push({ role: "assistant", text: full });
   }
   persist();
@@ -729,7 +787,7 @@ function scrollDown() {
   c.scrollTop = c.scrollHeight;
 }
 
-// ---------- the sheriff's own editor: lore, gates, memory, docs ----------
+// ---------- editor: lore, gates, memory, glossary, appendices, docs ----------
 const ov = document.getElementById("ov"), edtext = document.getElementById("edtext"),
       edkey = document.getElementById("edkey"), edstat = document.getElementById("edstat");
 edkey.value = localStorage.getItem("tg_key") || "";
@@ -909,7 +967,7 @@ document.addEventListener("drop", async e => {
     return;
   }
   const text = await f.text();
-  if (text.includes("\u0000")) { stageToast("binary file - text docs or PDFs only"); return; }
+  if (text.includes("")) { stageToast("binary file - text docs or PDFs only"); return; }
   stageToast("reading " + f.name + "…");
   await docsUpload(f.name, text);
 });

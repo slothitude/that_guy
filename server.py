@@ -409,12 +409,13 @@ CHAT_PAGE = r"""<!doctype html>
   .content table { border-collapse: collapse; margin: 8px 0; font-size: 14px; }
   .content th, .content td { border: 1px solid var(--border); padding: 5px 10px; text-align: left; }
   .content th { background: #1a1d22; }
-  .runbar, .copybar { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+  .runbar, .copybar { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
   .runbar button, .copybar button { background: #1f2228; color: #8a8f98;
-    border: 1px solid #2a2e35; border-radius: 8px; padding: 4px 12px;
-    font: 12px ui-monospace,monospace; cursor: pointer; }
+    border: 1px solid #2a2e35; border-radius: 8px; padding: 5px;
+    width: 28px; height: 28px; display: flex; align-items: center;
+    justify-content: center; cursor: pointer; transition: color 0.15s, border-color 0.15s; }
   .runbar button:hover, .copybar button:hover { color: var(--text-primary); border-color: #7fb069; }
-  .runbar button:disabled { opacity: .5; }
+  .runbar button:disabled { opacity: .45; }
   .runout { background: #0d0d0d; border: 1px solid #2a2e35; border-radius: 10px;
     padding: 10px 12px; font: 13px ui-monospace,monospace; white-space: pre-wrap;
     color: #c9d1d9; margin: 0 0 10px; max-height: 300px; overflow: auto; }
@@ -832,15 +833,19 @@ function addRunButtons(container) {
     if (!codeEl) return;
     const bar = document.createElement("div");
     bar.className = "runbar";
+    const playSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+    const copySvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>';
     const btn = document.createElement("button");
-    btn.textContent = "▶ run (" + lang + ")";
+    btn.className = "icon-run"; btn.title = "run (" + lang + ")";
+    btn.innerHTML = playSvg;
     const cbtn = document.createElement("button");
-    cbtn.textContent = "⧉ copy";
+    cbtn.className = "icon-cp"; cbtn.title = "copy code";
+    cbtn.innerHTML = copySvg;
     const out = document.createElement("pre");
     out.className = "runout";
     out.style.display = "none";
     btn.onclick = async () => {
-      btn.disabled = true; btn.textContent = "running…";
+      btn.disabled = true; btn.title = "running…"; btn.style.opacity = ".35";
       out.style.display = "block"; out.textContent = "…";
       try {
         out.textContent = await execCode(
@@ -848,10 +853,10 @@ function addRunButtons(container) {
           : ["bash", "sh", "shell", "console"].includes(lang) ? "bash"
           : "python", codeEl.textContent);
       } catch (e) { out.textContent = "error: " + e.message; }
-      btn.disabled = false; btn.textContent = "▶ run again (" + lang + ")";
+      btn.disabled = false; btn.style.opacity = "1"; btn.title = "run again (" + lang + ")";
     };
     cbtn.onclick = () => { navigator.clipboard.writeText(codeEl.textContent).catch(() => {});
-      cbtn.textContent = "✓ copied"; setTimeout(() => cbtn.textContent = "⧉ copy", 1200); };
+      cbtn.title = "copied!"; setTimeout(() => cbtn.title = "copy code", 1200); };
     bar.appendChild(btn); bar.appendChild(cbtn);
     pre.parentNode.insertBefore(bar, pre);
     pre.parentNode.insertBefore(out, pre.nextSibling);
@@ -862,11 +867,12 @@ function addCopyBar(container, el) {
   const bar = document.createElement("div");
   bar.className = "copybar";
   const btn = document.createElement("button");
-  btn.textContent = "⧉ copy message";
+  btn.className = "icon-cp"; btn.title = "copy message";
+  btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>';
   btn.onclick = () => {
     const raw = rawMap.get(el) ?? el.textContent;
     navigator.clipboard.writeText(raw).catch(() => {});
-    btn.textContent = "✓ copied"; setTimeout(() => btn.textContent = "⧉ copy message", 1200);
+    btn.title = "copied!"; setTimeout(() => btn.title = "copy message", 1200);
   };
   bar.appendChild(btn);
   container.appendChild(bar);

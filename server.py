@@ -366,7 +366,7 @@ CHAT_PAGE = r"""<!doctype html>
   #edstat { color:#7fb069; font:12px ui-monospace,monospace; min-width:150px; }
 </style></head>
 <body>
-<header><h1>That Guy</h1><span class="sub">GSCL harness &middot; minicpm5/qwen4 &middot; skills: docs &middot; web &middot; researcher &middot; !search !read !research</span><button id="edit" title="edit the sheriff's own lore and decision gates">lore &amp; prompts</button></header>
+<header><h1>That Guy</h1><span class="sub">Kevin/Karen harness &middot; GSCL &middot; minicpm5/qwen4 &middot; skills: docs &middot; web &middot; researcher &middot; news</span><button id="edit" title="edit the sheriff's own lore and decision gates">lore &amp; prompts</button></header>
 <div id="ov"><div id="panel">
   <div class="row"><button class="tab on" id="tab_lore">LORE (SOUL.md)</button>
     <button class="tab" id="tab_prompts">PROMPTS (pre/post gates)</button>

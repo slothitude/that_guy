@@ -379,7 +379,7 @@ CHAT_PAGE = r"""<!doctype html>
   <textarea id="edtext" spellcheck="false"></textarea>
   <div id="docsbox" style="display:none; flex:1; overflow:auto; display:flex; flex-direction:column; gap:8px;">
     <div class="row"><input class="key" id="dname" placeholder="doc name" style="flex:1">
-      <button id="dup">Upload &amp; chunk</button><button id="dreembed">Re-embed</button>
+      <button id="dup">Upload &amp; chunk</button><button id="dnews">Pull AU news</button><button id="dreembed">Re-embed</button>
       <span id="dstat" style="color:#7fb069;font:12px ui-monospace,monospace;"></span></div>
     <textarea id="dtext" placeholder="paste document text here (or just drop a .txt/.md file anywhere on the page)" style="height:110px"></textarea>
     <div class="row"><input class="key" id="dq" placeholder="search the knowledge base" style="flex:1">
@@ -398,6 +398,7 @@ const LABEL = {pre_route:"deciding", brain_call:"dispatching to the brain", no_t
   escalate:"escalating", ship:"shipping", pinned:"pinned brain", passthrough:"routing off", no_route:"routing",
   docs_recall:"reading his own knowledge", web_search:"searching the web",
   web_read:"reading the page", research:"researching (reads the top pages)",
+  news_pull:"pulling AU news feeds",
   memory_recall:"remembering past outcomes", research_goal:"goal set",
   goal_check:"checking: is the goal met?"};
 const log = document.getElementById("log"), ask = document.getElementById("ask"),
@@ -506,6 +507,17 @@ document.getElementById("dsearch").onclick = async () => {
   document.getElementById("dres").textContent = (d.hits || [])
     .map(h => "[" + h.source + "#" + h.chunk + "] " + (h.text || "").slice(0, 260))
     .join("\n\n") || "no hits";
+};
+document.getElementById("dnews").onclick = async () => {
+  document.getElementById("dstat").textContent = "pulling AU news feeds…";
+  const r = await fetch("/v1/control/docs", {method: "POST",
+    headers: {...docsHdr(), "Content-Type": "application/json"},
+    body: JSON.stringify({op: "news"})});
+  const d = await r.json().catch(() => ({}));
+  document.getElementById("dstat").textContent = r.ok
+    ? "news: " + d.feeds + " feeds, " + d.embedded + " embedded (total " + d.total + ")"
+    : "news pull failed";
+  if (r.ok) edloadDocs();
 };
 document.getElementById("dreembed").onclick = async () => {
   document.getElementById("dstat").textContent = "re-embedding…";
@@ -711,12 +723,27 @@ def handle_chat(payload: dict, emit=None) -> dict:
                                           or ask.startswith("!read ")):
         hits = web_search(ask, n=5)
         web_sources = [{"title": h["title"], "url": h["url"]} for h in hits]
-        ctx_text, _good = research_context(ask, hits[:3])
+        ctx_text, _good, _pages = research_context(ask, hits[:3])
         if not ctx_text:
             ctx_text = "(no web evidence retrieved)"
         hdr = ("WEB EVIDENCE (retrieved live — cite as [n]; if it does "
                "not cover the question, say so):\n")
         messages = [{"role": "system", "content": hdr + ctx_text}] + messages
+    if ask.startswith("!news"):
+        # AU NEWS LANE (owner 12-12, rsscatalog feeds): pull fresh, ingest
+        # into the knowledge base, summarize through the pipeline.
+        feeds = docs.fetch_news()
+        emit({"stage": "news_pull", "feeds": len(feeds)})
+        evidence = "\n\n".join(f["text"] for f in feeds)[:6000]
+        summary_ask = ask[len("!news"):].strip() or \
+            "Summarize the latest Australian news headlines by source."
+        if evidence:
+            messages = [{"role": "system", "content":
+                         ("LATEST AUSTRALIAN NEWS (fetched live - summarize, "
+                          "attribute to the source in brackets):\n" + evidence)}
+                        ] + [{"role": "user", "content": summary_ask}]
+            ask = summary_ask
+
     if ask.startswith("!research "):
         # SKILL 2 - THAT GUY THE RESEARCHER (owner 12-12): search, read the
         # top pages, answer from evidence with numbered citations.
@@ -998,6 +1025,7 @@ def research_context(query: str, hits: list, emit=None) -> tuple:
     when it yielded >=400 chars of real text. The count drives the
     DETERMINISTIC stop rule (owner 12-12: the model does not decide)."""
     blocks = []
+    pages = []
     good = 0
     for i, h in enumerate(hits, 1):
         if emit:
@@ -1009,8 +1037,10 @@ def research_context(query: str, hits: list, emit=None) -> tuple:
         body = body[:1800]
         if len(body.strip()) >= 400:
             good += 1
+        pages.append({"n": i, "title": h.get("title", ""), "url": h.get("url", ""),
+                      "text": body})
         blocks.append("[{}] {}\nURL: {}\n{}".format(i, h["title"], h["url"], body))
-    return "\n\n".join(blocks), good
+    return "\n\n".join(blocks), good, pages
 
 def _lead_urls(pages: list[str], seen: set, query: str,
                cap: int = 2) -> list[str]:
@@ -1057,7 +1087,7 @@ def grounded_answer(query: str, emit=None) -> tuple:
     # that, follow leads ONCE. Two rounds max - the loop always ends by
     # rule, never by a model's opinion.
     STOP_GOOD_PAGES = 2
-    ctx, good_pages = research_context(query, hits[:3], emit=emit)
+    ctx, good_pages, read_pages = research_context(query, hits[:3], emit=emit)
     if good_pages < STOP_GOOD_PAGES:
         emit({"stage": "leads_needed", "good_pages": good_pages})
         try:
@@ -1095,6 +1125,24 @@ def grounded_answer(query: str, emit=None) -> tuple:
         {"role": "user", "content": query}], 1200,
         payload={"chat_template_kwargs": {"enable_thinking": False}})
     answer = (reply.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+    # KNOWLEDGE PERSISTS (owner 12-12: research > jina > memory, searchable
+    # via graph AND bm25): the pages the researcher read land in the docs
+    # store, embedded - future related asks recall them as doc evidence.
+    try:
+        dents = docs.load_docs()
+        before = len(dents)
+        for pg in read_pages:
+            if (pg.get("text") or "").strip():
+                dents.append({"source": f"research: {query[:60]}",
+                              "chunk": pg.get("n"), "url": pg.get("url"),
+                              "text": pg.get("text") or ""})
+        if len(dents) > before:
+            docs.save_docs(dents)
+            docs.embed_missing(dents)
+            log(f"research knowledge stored: {len(dents) - before} chunks "
+                f"from {len(read_pages)} pages")
+    except Exception:
+        pass
     # MEMORY OUT: the research lands in the ledger, so the next recall
     # knows this was asked and answered (BM25/graph pick it up).
     try:
@@ -1552,6 +1600,21 @@ class Handler(BaseHTTPRequestHandler):
                                             "chunks": len(chunks),
                                             "embedded": embedded,
                                             "total": len(entries)})
+                if op == "news":
+                    feeds = docs.fetch_news()
+                    if not feeds:
+                        return self._send(200, {"ok": True, "feeds": 0,
+                                                "note": "all feeds down"})
+                    for f in feeds:
+                        entries.append({"source": f["source"], "chunk": 0,
+                                        "text": f["text"]})
+                    docs.save_docs(entries)
+                    embedded = docs.embed_missing(entries)
+                    log(f"NEWS pulled: {len(feeds)} feeds, "
+                        f"{embedded} embedded")
+                    return self._send(200, {"ok": True, "feeds": len(feeds),
+                                            "embedded": embedded,
+                                            "total": len(entries)})
                 if op == "reembed":
                     n = docs.embed_missing(entries, cap=300)
                     log(f"DOCS REEMBED {n} chunks")
@@ -1595,9 +1658,11 @@ class Handler(BaseHTTPRequestHandler):
                     del entries[int(update["index"])]
                 elif op == "add":
                     entries.append(dict(update.get("entry") or {}))
+                elif op == "reembed":
+                    pass   # handled after the rewrite guards below
                 else:
                     return self._send(400, {"error": {
-                        "message": f"unknown op {op!r} (edit/delete/add)",
+                        "message": f"unknown op {op!r} (edit/delete/add/reembed)",
                         "type": "invalid_request_error"}})
             except IndexError:
                 return self._send(400, {"error": {"message": "index out of range",
@@ -1605,6 +1670,30 @@ class Handler(BaseHTTPRequestHandler):
             except (KeyError, ValueError, TypeError) as e:
                 return self._send(400, {"error": {"message": f"bad op: {e}",
                                                   "type": "invalid_request_error"}})
+            if op == "reembed":
+                todo = [i for i, e in enumerate(entries)
+                        if not isinstance(e.get("vec"), list)][:300]
+                done = 0
+                for i in range(0, len(todo), 16):
+                    batch = todo[i:i + 16]
+                    vecs = memory.embed([json.dumps(
+                        {k: v for k, v in entries[j].items() if k != "vec"},
+                        ensure_ascii=False) for j in batch])
+                    if not vecs:
+                        break
+                    for j, v in zip(batch, vecs):
+                        entries[j]["vec"] = v
+                        done += 1
+                import shutil
+                if os.path.exists(MEMORY_PATH):
+                    shutil.copy2(MEMORY_PATH, MEMORY_PATH + ".bak-"
+                                 + time.strftime("%Y%m%d-%H%M%S"))
+                with open(MEMORY_PATH, "w", encoding="utf-8") as f:
+                    for e in entries:
+                        f.write(json.dumps(e, ensure_ascii=False) + "\n")
+                log(f"MEMORY REEMBED {done} entries")
+                return self._send(200, {"ok": True, "embedded": done,
+                                        "total": len(entries)})
             import shutil
             if os.path.exists(MEMORY_PATH):
                 shutil.copy2(MEMORY_PATH, MEMORY_PATH + ".bak-"

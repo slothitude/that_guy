@@ -28,38 +28,55 @@ DOCS_PATH = os.environ.get(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "docs.jsonl"))
 CHUNK_SIZE = 1200     # chars per chunk
 CHUNK_OVERLAP = 150   # chars of overlap on hard-split long paragraphs
-EMBED_BATCH = 16
+EMBED_BATCH = 1   # llama-swap's embedding slot 500s on multi-doc batches
+                  # (seen live 12-12: 3 news texts = instant 500, singles fine)
 
 
 def chunk_text(text: str, size: int = CHUNK_SIZE,
                overlap: int = CHUNK_OVERLAP) -> list[str]:
-    """Paragraph-aware packing: blank-line paragraphs joined up to size;
-    a paragraph longer than size is hard-split with overlap. Returns the
-    chunk list (>=1 chunk for any non-blank text)."""
-    paras = [p.strip() for p in re.split(r"\n\s*\n", text or "") if p.strip()]
-    if not paras:
+    """Sentence-aware chunking (owner 12-12 audit: "are we chunking
+    correctly" - the old packer cut mid-sentence with no cross-boundary
+    overlap). Sentences are packed to `size`; every chunk after the first
+    opens with the tail sentences of the previous one (true `overlap`),
+    so no fact ever sits only on a boundary. Returns >=1 chunks."""
+    text = text or ""
+    sentences = [x.strip() for x in re.split(r"(?<=[.!?])\s+", text) if x.strip()]
+    if not sentences:
         return []
-    chunks: list[str] = []
-    cur = ""
-    for para in paras:
-        if len(para) > size:
-            step = max(1, size - overlap)
-            for i in range(0, len(para), step):
-                piece = para[i:i + size]
-                if cur:
-                    chunks.append(cur)
-                    cur = ""
-                chunks.append(piece)
+    # long sentences are hard-split first (rare; overlap still applies)
+    fixed: list[str] = []
+    for sent in sentences:
+        if len(sent) <= size:
+            fixed.append(sent)
             continue
-        if len(cur) + len(para) + 2 <= size:
-            cur = (cur + "\n\n" + para).strip()
-        else:
-            if cur:
-                chunks.append(cur)
-            cur = para
+        step = max(1, size - overlap)
+        for i in range(0, len(sent), step):
+            piece = sent[i:i + size].strip()
+            if piece:
+                fixed.append(piece)
+    chunks: list[str] = []
+    cur: list[str] = []
+    cur_len = 0
+    tail: list[str] = []          # last sentences of the previous chunk
+    for sent in fixed:
+        if cur and cur_len + len(sent) + 1 > size:
+            chunks.append(" ".join(cur))
+            tail = cur[-2:] if len(cur) > 1 else cur
+            tlen = sum(len(t) + 1 for t in tail)
+            cur, cur_len = [], 0
+            for t in tail:        # overlap: reopen with the previous tail
+                if cur_len + len(t) + 1 > size:
+                    continue
+                cur.append(t)
+                cur_len += len(t) + 1
+        cur.append(sent)
+        cur_len += len(sent) + 1
     if cur:
-        chunks.append(cur)
-    return chunks
+        chunks.append(" ".join(cur))
+    # drop pure-overlap duplicates (a chunk that adds nothing new)
+    out = [c for i, c in enumerate(chunks)
+           if i == 0 or c != chunks[i - 1]]
+    return out or [text[:size]]
 
 
 def load_docs() -> list[dict]:
@@ -90,7 +107,7 @@ def embed_missing(entries: list[dict], cap: int = 200) -> int:
     done = 0
     for i in range(0, len(todo), EMBED_BATCH):
         batch = todo[i:i + EMBED_BATCH]
-        vecs = memory.embed([entries[j]["text"] for j in batch])
+        vecs = memory.embed([entries[j]["text"][:1900] for j in batch])
         if not vecs:
             break
         for j, v in zip(batch, vecs):
@@ -111,6 +128,59 @@ def search(query: str, k: int = 5) -> list[dict]:
     hits, _mode = memory.recall(query, entries, k=k, key="text",
                                 use_graph=full_graph)
     return hits
+
+
+NEWS_FEEDS = [
+    ("9News", "https://www.9news.com.au/rss"),
+    ("ABC News Australia", "https://www.abc.net.au/news/feed/2942460/rss.xml"),
+    ("Guardian Australia", "https://www.theguardian.com/au/rss"),
+    ("Crikey", "https://www.crikey.com.au/feed/"),
+    ("Canberra Times", "https://www.canberratimes.com.au/rss.xml"),
+    ("PerthNow", "https://www.perthnow.com.au/feed"),
+    ("Business News WA", "https://www.businessnews.com.au/rssfeed/latest.rss"),
+    ("IBTimes AU", "https://www.ibtimes.com.au/rss"),
+    ("Goulburn Post", "https://www.goulburnpost.com.au/rss.xml"),
+    ("Ozzie News", "https://ozzienews.com/feed/"),
+    ("Independent Australia", "https://feeds.feedburner.com/IndependentAustralia"),
+    ("Australian Newsagency Blog", "https://www.newsagencyblog.com.au/feed/"),
+    ("The Australian Jewish News", "https://ajn.timesofisrael.com/feed/"),
+    ("The Shovel", "https://www.theshovel.com.au/feed/rss"),
+]
+
+
+def fetch_news(per_feed: int = 6) -> list[dict]:
+    """Pull the AU news RSS feeds (rsscatalog.com/Australian+News list) and
+    render each feed as a doc-ready text block. Stdlib XML parsing; dead
+    feeds are skipped silently - the lane never blocks."""
+    import xml.etree.ElementTree as ET
+    out = []
+    for name, url in NEWS_FEEDS:
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "Mozilla/5.0 (that-guy news lane)"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                root = ET.fromstring(r.read())
+            lines = []
+            for it in root.findall(".//item")[:per_feed]:
+                t = (it.findtext("title") or "").strip()
+                if not t:
+                    continue
+                pd = (it.findtext("pubDate") or "").strip()
+                d = (it.findtext("description") or "").strip()
+                line = f"- {t}" + (f" [{pd}]" if pd else "")
+                if d:
+                    line += "\n  " + d[:200]
+                lines.append(line)
+            if lines:
+                stamp = time.strftime("%Y-%m-%d %H:%M")
+                for ci, ct in enumerate(chunk_text(
+                        f"{name} - {len(lines)} stories (fetched {stamp}):\n"
+                        + "\n".join(lines))):
+                    out.append({"source": f"news: {name}", "chunk": ci,
+                                "text": ct})
+        except Exception:
+            continue
+    return out
 
 
 def stats(entries: list[dict] | None = None) -> dict:

@@ -1,0 +1,40 @@
+{
+  "terms": [
+    {
+      "term": "Kevin/Karen",
+      "def": "the looping/routing/deciding harness wrapping every completion (owner, 12-12)"
+    },
+    {
+      "term": "That Guy",
+      "def": "the AI sheriff enforcing the Lore - one goal in, one verified action out"
+    },
+    {
+      "term": "minicpm5",
+      "def": "the general brain - 15B MoE, 2.5B active, 64k ctx (MiniCPM5-15B-A2.5B)"
+    },
+    {
+      "term": "qwen4",
+      "def": "the coding brain - Qwen4-35B-A3B, escalation target for hard asks"
+    },
+    {
+      "term": "the ledger",
+      "def": "memory.jsonl - every routing outcome, recallable via BM25 + graph"
+    },
+    {
+      "term": "the docs store",
+      "def": "docs.jsonl - uploaded and researched knowledge, chunked and embedded"
+    },
+    {
+      "term": "Pinocchio syndrome",
+      "def": "the lying-puppet syndrome - when a brain fabricates facts, its nose grows (counted in the ledger per brain)"
+    },
+    {
+      "term": "the nose",
+      "def": "the fabrication counter - one growth per detected lie, tracked per brain in the smart index"
+    },
+    {
+      "term": "real",
+      "def": "a real boy - what That Guy becomes through honesty; every honest ship is a step (see the smart index)"
+    }
+  ]
+}

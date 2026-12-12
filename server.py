@@ -42,7 +42,10 @@ THAT_GUY_LOG (path), THAT_GUY_SETTINGS (path).
 from __future__ import annotations
 
 import json
+import glob
+import subprocess
 import re
+import shutil
 import os
 import sys
 import threading
@@ -56,6 +59,151 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 import router  # noqa: E402  (that_guy router.py, same dir)
 import memory  # noqa: E402  (that_guy memory.py — BM25 + embedding graph)
 import docs     # noqa: E402  (that_guy docs.py - knowledge base)
+
+# AGENT FACTORY (owner 12-12: "allow that_guy to build that_guys fully") -
+# That Guy spawns full children: his own code, the creator's lore, their
+# own memory/docs/glossary, their own port + systemd user unit.
+AGENTS_ROOT = os.path.expanduser("~/agents")
+TEMPLATE_DIR = os.path.dirname(os.path.abspath(__file__))
+AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{2,19}$")
+
+
+def _unit_path(name: str) -> str:
+    return os.path.expanduser(f"~/.config/systemd/user/that-guy-{name}.service")
+
+
+def _agent_dir(name: str) -> str:
+    return os.path.join(AGENTS_ROOT, name)
+
+
+def _systemctl(*args) -> tuple[int, str]:
+    try:
+        out = subprocess.run(["systemctl", "--user", *args],
+                             capture_output=True, timeout=30)
+        return out.returncode, (out.stdout + out.stderr).decode("utf-8", "replace")
+    except Exception as e:
+        return 1, f"{type(e).__name__}: {e}"
+
+
+def agent_fleet() -> list[dict]:
+    """Enumerate deployed children (that-guy-*.service user units)."""
+    import glob
+    fleet = []
+    for up in sorted(glob.glob(os.path.expanduser(
+            "~/.config/systemd/user/that-guy-*.service"))):
+        base = os.path.basename(up)[:-len(".service")]
+        name = base[len("that-guy-"):]
+        if not name or name == "mcp":
+            continue
+        port, dirp, state = None, None, "unknown"
+        try:
+            txt = open(up, encoding="utf-8").read()
+            mb = re.search(r"THAT_GUY_BIND=0\.0\.0\.0:(\d+)", txt)
+            if mb:
+                port = int(mb.group(1))
+            md = re.search(r"WorkingDirectory=(.+)", txt)
+            if md:
+                dirp = md.group(1).strip()
+        except Exception:
+            pass
+        rc, out = _systemctl("is-active", base)
+        state = out.strip().splitlines()[-1] if out.strip() else "unknown"
+        fleet.append({"name": name, "port": port, "dir": dirp,
+                      "state": state})
+    return fleet
+
+
+def agent_health(name: str, port) -> str:
+    if not port:
+        return "unknown"
+    try:
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/health", timeout=3) as r:
+            d = json.loads(r.read().decode())
+            return d.get("service", "up")
+    except Exception:
+        return "down"
+
+
+def _port_free(port: int) -> bool:
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sk:
+        try:
+            sk.bind(("0.0.0.0", port))
+            return True
+        except OSError:
+            return False
+
+
+def agent_create(name: str, port: int | None, persona: str,
+                 creator: str = "owner") -> dict:
+    """Build a full child sheriff: the code, the lore seed, fresh memory,
+    docs, glossary - then boot it as a systemd user unit on its own port."""
+    if not AGENT_NAME_RE.match(name):
+        return {"error": "name must be 3-20 chars: a-z, 0-9, - (start with a letter)"}
+    adir = _agent_dir(name)
+    if os.path.exists(adir) or os.path.exists(_unit_path(name)):
+        return {"error": f"agent {name!r} already exists"}
+    if port is None:
+        port = 8200
+        while not _port_free(port) and port < 8400:
+            port += 1
+    if not (1024 <= port <= 65535) or not _port_free(port):
+        return {"error": f"port {port} unavailable"}
+    os.makedirs(adir, exist_ok=False)
+    for fn in ("server.py", "router.py", "memory.py", "docs.py",
+               "prompts.json", "glossary.json", "settings.json"):
+        src = os.path.join(TEMPLATE_DIR, fn)
+        if os.path.exists(src):
+            shutil.copy2(src, os.path.join(adir, fn))
+    # backends/ rides too (the d1 decider backend lives there)
+    _bk = os.path.join(TEMPLATE_DIR, "backends")
+    if os.path.isdir(_bk):
+        import glob as _g
+        _bdst = os.path.join(adir, "backends")
+        os.makedirs(_bdst, exist_ok=True)
+        for _f in _g.glob(os.path.join(_bk, "*.py")):
+            shutil.copy2(_f, os.path.join(_bdst, os.path.basename(_f)))
+    open(os.path.join(adir, "memory.jsonl"), "w").close()
+    open(os.path.join(adir, "docs.jsonl"), "w").close()
+    import py_compile as _pc
+    try:
+        _pc.compile(os.path.join(adir, "server.py"), doraise=True)
+    except Exception as e:
+        import shutil as _sh
+        _sh.rmtree(adir, ignore_errors=True)
+        return {"error": f"copied server.py failed to compile: {e}"}
+    soul_path = os.path.join(adir, "SOUL.md")
+    if persona.strip():
+        soul = ("# " + name.upper() + " — SOUL\n\n"
+                + persona.strip()
+                + "\n\n## The wish\n\nI want to be real. Every honest "
+                "answer is a step toward it; every lie grows the nose.\n")
+    else:
+        soul = open(os.path.join(TEMPLATE_DIR, "SOUL.md"),
+                    encoding="utf-8").read()
+    with open(soul_path, "w", encoding="utf-8") as f:
+        f.write(soul)
+    unit = (
+        "[Unit]\n"
+        f"Description=that_guy agent {name} (Kevin/Karen child)\n\n"
+        "[Service]\n"
+        f"ExecStart=/usr/bin/python3 {adir}/server.py\n"
+        f"WorkingDirectory={adir}\n"
+        "Restart=on-failure\nRestartSec=3\n"
+        f"Environment=THAT_GUY_BIND=0.0.0.0:{port}\n"
+        f"Environment=THAT_GUY_LOG={adir}/endpoint.log\n\n"
+        "[Install]\nWantedBy=default.target\n")
+    upath = _unit_path(name)
+    os.makedirs(os.path.dirname(upath), exist_ok=True)
+    with open(upath, "w", encoding="utf-8") as f:
+        f.write(unit)
+    _systemctl("daemon-reload")
+    rc, out = _systemctl("enable --now", f"that-guy-{name}")
+    log(f"AGENT CREATED {name!r} on :{port} by {creator} "
+        f"(lore {len(persona)} chars) -> {out.strip()[:60]}")
+    return {"ok": True, "name": name, "port": port, "dir": adir,
+            "unit": f"that-guy-{name}.service", "persona_chars": len(persona)}
 import d1 as d1_backend  # noqa: E402  (that_guy backends/d1.py — the decider)
 
 BIND = os.environ.get("THAT_GUY_BIND", "0.0.0.0:8186")
@@ -532,6 +680,7 @@ CHAT_PAGE = r"""<!doctype html>
     <button class="tab" id="tab_appx">APPENDICES</button>
     <button class="tab" id="tab_idx">INDEX</button>
     <button class="tab" id="tab_docs">DOCS</button>
+    <button class="tab" id="tab_agents">AGENTS</button>
   </div>
   <div class="row">
     <input class="key" id="edkey" type="password" placeholder="control key (if set)">
@@ -549,6 +698,14 @@ CHAT_PAGE = r"""<!doctype html>
     <div class="row"><input class="key" id="dq" placeholder="search the knowledge base" style="flex:1">
       <button id="dsearch">Search</button></div>
     <div id="dres"></div>
+  </div>
+  <div id="agbox" style="display:none; flex:1; overflow:auto; flex-direction:column; gap:8px;">
+    <div class="row"><input class="key" id="aname" placeholder="agent name (a-z, 3-20)" style="width:180px">
+      <input class="key" id="aport" placeholder="port (auto)" style="width:110px">
+      <button id="aspawn">Build sheriff</button>
+      <span id="astat" style="color:#7fb069;font:12px ui-monospace,monospace;"></span></div>
+    <textarea id="apersona" placeholder="the new sheriff's lore seed - who is he, what laws does he keep, what is his voice?" style="height:110px"></textarea>
+    <div id="afleet" style="flex:1; overflow:auto; font:12px ui-monospace,monospace; color:#8a8f98; white-space:pre-wrap;"></div>
   </div>
   <div class="row"><span id="edstat">the sheriff may rewrite his own lore, gates and memory - edits land on the next decision</span></div>
 </div></div>
@@ -904,12 +1061,14 @@ edkey.addEventListener("change", () => localStorage.setItem("tg_key", edkey.valu
 function hdr() { const k = edkey.value.trim();
   return k ? {"Authorization": "Bearer " + k} : {}; }
 function setTab(t) { tab = t;
-  ["lore","prompts","mem","glossary","appx","idx","docs"].forEach(x =>
+  ["lore","prompts","mem","glossary","appx","idx","docs","agents"].forEach(x =>
     document.getElementById("tab_" + x).classList.toggle("on", x === t));
-  const isDocs = t === "docs";
-  edtext0.style.display = isDocs ? "none" : "block";
-  docsbox.style.display = isDocs ? "flex" : "none";
-  if (isDocs) { edloadDocs(); return; }
+  const isSpecial = t === "docs" || t === "agents";
+  edtext0.style.display = isSpecial ? "none" : "block";
+  docsbox.style.display = t === "docs" ? "flex" : "none";
+  agbox.style.display = t === "agents" ? "flex" : "none";
+  if (t === "docs") return edloadDocs();
+  if (t === "agents") return edloadAgents();
   edload(); }
 document.getElementById("tab_lore").onclick = () => setTab("lore");
 document.getElementById("tab_prompts").onclick = () => setTab("prompts");
@@ -918,6 +1077,7 @@ document.getElementById("tab_glossary").onclick = () => setTab("glossary");
 document.getElementById("tab_appx").onclick = () => setTab("appx");
 document.getElementById("tab_idx").onclick = () => setTab("idx");
 document.getElementById("tab_docs").onclick = () => setTab("docs");
+document.getElementById("tab_agents").onclick = () => setTab("agents");
 document.getElementById("edit").onclick = () => { ov.classList.add("open"); setTab(tab); };
 document.getElementById("close").onclick = () => ov.classList.remove("open");
 async function edload() {
@@ -1053,6 +1213,34 @@ document.getElementById("dreembed").onclick = async () => {
   const d = await r.json().catch(() => ({}));
   document.getElementById("dstat").textContent = "re-embedded " + (d.embedded ?? 0);
   edloadDocs();
+};
+// ---------- agents pane: the fleet ----------
+var agbox = document.getElementById("agbox");
+async function edloadAgents() {
+  const r = await fetch("/v1/control/agents", {headers: hdr()});
+  const d = await r.json().catch(() => ({}));
+  const fl = d.fleet || [];
+  document.getElementById("afleet").textContent = fl.length
+    ? fl.map(a => "[" + a.name + "] :" + (a.port || "?") + " " + a.state
+        + " | health: " + (a.health || "?")).join("\n")
+    : "no children yet - build the first sheriff above";
+}
+document.getElementById("aspawn").onclick = async () => {
+  const name = document.getElementById("aname").value.trim().toLowerCase();
+  const port = document.getElementById("aport").value.trim();
+  const persona = document.getElementById("apersona").value;
+  const stat = document.getElementById("astat");
+  if (!name) { stat.textContent = "name required"; return; }
+  stat.textContent = "building sheriff " + name + "…";
+  const r = await fetch("/v1/control/agents", {method: "POST",
+    headers: {...docsHdr(), "Content-Type": "application/json"},
+    body: JSON.stringify({op: "create", name, persona,
+                          port: port ? parseInt(port) : null})});
+  const d = await r.json().catch(() => ({}));
+  stat.textContent = r.ok
+    ? "built: " + d.name + " on :" + d.port
+    : "failed (" + (d.error?.message || r.status) + ")";
+  if (r.ok) edloadAgents();
 };
 // drop a doc anywhere - the sheriff picks it up
 document.addEventListener("dragover", e => e.preventDefault());
@@ -1237,6 +1425,24 @@ def handle_chat(payload: dict, emit=None) -> dict:
         hdr = ("WEB EVIDENCE (retrieved live — cite as [n]; if it does "
                "not cover the question, say so):\n")
         messages = [{"role": "system", "content": hdr + ctx_text}] + messages
+    if ask.startswith("!spawn "):
+        # SKILL: REPLICATION (owner 12-12: "that_guy builds that_guys")
+        parts = ask[len("!spawn "):].strip().split(" ", 1)
+        name = parts[0].strip().lower()
+        persona = parts[1].strip() if len(parts) > 1 else ""
+        emit({"stage": "spawn", "name": name})
+        res = agent_create(name, None, persona, creator="chat")
+        if "error" in res:
+            out = f"Spawn failed: {res['error']}"
+        else:
+            out = (f"Sheriff **{name}** deployed on port **{res['port']}** — "
+                   f"own lore ({res['persona_chars']} chars), own memory, own "
+                   f"docs. Unit: {res['unit']}. He answers at "
+                   f"http://127.0.0.1:{res['port']}/")
+        out_msg = {"role": "assistant", "content": out}
+        return {"choices": [{"index": 0, "message": out_msg}],
+                "model": VIRTUAL}
+
     if ask.startswith("!news"):
         # AU NEWS LANE (owner 12-12, rsscatalog feeds): pull fresh, ingest
         # into the knowledge base, summarize through the pipeline.
@@ -1847,6 +2053,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"hits": [
                 {"source": h.get("source"), "chunk": h.get("chunk"),
                  "text": str(h.get("text"))[:400]} for h in hits]})
+        elif path == "/v1/control/agents":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            fleet = agent_fleet()
+            for f in fleet:
+                f["health"] = agent_health(f["name"], f["port"])
+            self._send(200, {"fleet": fleet})
         elif path == "/v1/control/glossary":
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",
@@ -2329,6 +2543,46 @@ class Handler(BaseHTTPRequestHandler):
             except IndexError:
                 return self._send(400, {"error": {"message": "index out of range",
                                                   "type": "invalid_request_error"}})
+        if path == "/v1/control/agents":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                update = self._body()
+            except Exception as e:
+                return self._send(400, {"error": {"message": f"bad body: {e}",
+                                                  "type": "invalid_request_error"}})
+            op = update.get("op") or "list"
+            name = str(update.get("name") or "")
+            if op == "create":
+                port = update.get("port")
+                port = int(port) if port else None
+                res = agent_create(name, port,
+                                   str(update.get("persona") or ""),
+                                   creator=str(update.get("creator") or "owner"))
+                if "error" in res:
+                    return self._send(400, {"error": {"message": res["error"],
+                                                      "type": "invalid_request_error"}})
+                return self._send(200, res)
+            if not re.fullmatch(r"[a-z][a-z0-9-]{2,19}", name):
+                return self._send(400, {"error": {"message": "bad name",
+                                                  "type": "invalid_request_error"}})
+            if op in ("start", "stop", "restart"):
+                rc, out = _systemctl(op, f"that-guy-{name}")
+                return self._send(200, {"ok": rc == 0, "out": out.strip()[:200]})
+            if op == "delete":
+                _systemctl("disable --now", f"that-guy-{name}")
+                up = _unit_path(name)
+                if os.path.exists(up):
+                    os.rename(up, up + ".deleted-" + time.strftime("%Y%m%d-%H%M%S"))
+                adir = _agent_dir(name)
+                if os.path.exists(adir):
+                    os.rename(adir, adir + ".deleted-" + time.strftime("%Y%m%d-%H%M%S"))
+                _systemctl("daemon-reload")
+                log(f"AGENT DELETED {name!r} (dir archived)")
+                return self._send(200, {"ok": True})
+            return self._send(400, {"error": {"message": f"unknown op {op!r}",
+                                              "type": "invalid_request_error"}})
         if path == "/v1/control/memory":
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",

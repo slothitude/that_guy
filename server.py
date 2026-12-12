@@ -136,7 +136,7 @@ def _port_free(port: int) -> bool:
 
 
 def agent_create(name: str, port: int | None, persona: str,
-                 creator: str = "owner") -> dict:
+                 creator: str = "owner", autonomy: str = "full") -> dict:
     """Build a full child sheriff: the code, the lore seed, fresh memory,
     docs, glossary - then boot it as a systemd user unit on its own port."""
     if not AGENT_NAME_RE.match(name):
@@ -192,7 +192,9 @@ def agent_create(name: str, port: int | None, persona: str,
         f"WorkingDirectory={adir}\n"
         "Restart=on-failure\nRestartSec=3\n"
         f"Environment=THAT_GUY_BIND=0.0.0.0:{port}\n"
-        f"Environment=THAT_GUY_LOG={adir}/endpoint.log\n\n"
+        f"Environment=THAT_GUY_LOG={adir}/endpoint.log\n"
+        f"Environment=THAT_GUY_AUTONOMY={autonomy}\n"
+        f"Environment=THAT_GUY_IDLE_SECS={120 if autonomy == 'full' else 900}\n\n"
         "[Install]\nWantedBy=default.target\n")
     upath = _unit_path(name)
     os.makedirs(os.path.dirname(upath), exist_ok=True)
@@ -372,6 +374,85 @@ try:
                      "Count the steps, feel the nose, keep walking.\n")
 except Exception:
     pass
+
+# ------------------------------------------------- idle heartbeat ----
+# THE HEARTBEAT IS WHERE THAT GUY EDITS HIMSELF (owner 12-12, "if needed
+# or wanted"): on the idle loop he asks his own questions against his own
+# state and applies the deterministic self-edits: knowledge gaps embedded,
+# ledger healed, stale news refreshed. Creative rewrites (lore/gates) are
+# d1-gated proposals later; tonight's set is the safe maintenance self.
+SELFSTATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "selfstate.json")
+
+
+def _selfstate() -> dict:
+    try:
+        return json.load(open(SELFSTATE_PATH, encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _selfstate_put(k: str, v) -> None:
+    st = _selfstate()
+    st[k] = v
+    with open(SELFSTATE_PATH, "w", encoding="utf-8") as f:
+        json.dump(st, f, indent=2)
+
+
+def self_edit_pass() -> dict:
+    """One self-edit pass. Returns what changed. Deterministic only:
+    no model judgment inside the loop - the sheriff checks himself and
+    fixes what the checks flag."""
+    edits = {}
+    # 1. knowledge completion: docs chunks without vec
+    dents = docs.load_docs()
+    missing = sum(1 for e in dents if not isinstance(e.get("vec"), list))
+    if missing:
+        n = docs.embed_missing(dents, cap=50)
+        edits["docs_embedded"] = n
+    # 2. ledger healing: entries without vec
+    try:
+        with open(MEMORY_PATH, encoding="utf-8", errors="replace") as f:
+            ments = [json.loads(x) for x in f.read().splitlines() if x.strip()]
+    except Exception:
+        ments = []
+    mtodo = [i for i, e in enumerate(ments)
+             if not isinstance(e.get("vec"), list)][:50]
+    if mtodo:
+        vecs = memory.embed([json.dumps({k: v for k, v in ments[j].items()
+                                         if k != "vec"},
+                                        ensure_ascii=False)
+                             for j in mtodo])
+        if vecs:
+            for j, v in zip(mtodo, vecs):
+                ments[j]["vec"] = v
+            with open(MEMORY_PATH, "w", encoding="utf-8") as f:
+                for e in ments:
+                    f.write(json.dumps(e, ensure_ascii=False) + "\n")
+            edits["ledger_embedded"] = len(vecs)
+    return edits
+    # news stays MANUAL (owner 12-12: "don't fixate on news"): !news /
+    # GUI button / op news pull it when wanted.
+
+
+IDLE_SECS = float(os.environ.get("THAT_GUY_IDLE_SECS", "900"))
+
+
+def idle_heartbeat_loop() -> None:
+    time.sleep(20)   # first self-question shortly after boot
+    while True:
+        try:
+            edits = self_edit_pass()
+            if edits:
+                log("SELF-EDIT: " + json.dumps(edits, ensure_ascii=False))
+            else:
+                log("SELF: idle beat - nothing needs me")
+        except Exception as e:
+            log(f"idle heartbeat error: {type(e).__name__}: {e}")
+        time.sleep(IDLE_SECS)
+
+
+threading.Thread(target=idle_heartbeat_loop, daemon=True).start()
 
 # ------------------------------------------------- systemone shim + data ----
 
@@ -714,6 +795,11 @@ CHAT_PAGE = r"""<!doctype html>
   <div id="agbox" style="display:none; flex:1; overflow:auto; flex-direction:column; gap:8px;">
     <div class="row"><input class="key" id="aname" placeholder="agent name (a-z, 3-20)" style="width:180px">
       <input class="key" id="aport" placeholder="port (auto)" style="width:110px">
+      <select class="key" id="aauto" style="width:150px">
+        <option value="full">autonomy: full (loops)</option>
+        <option value="maintenance">autonomy: maintenance</option>
+        <option value="reactive">autonomy: reactive</option>
+      </select>
       <button id="aspawn">Build sheriff</button>
       <span id="astat" style="color:#7fb069;font:12px ui-monospace,monospace;"></span></div>
     <textarea id="apersona" placeholder="the new sheriff's lore seed - who is he, what laws does he keep, what is his voice?" style="height:110px"></textarea>
@@ -1300,12 +1386,13 @@ document.getElementById("aspawn").onclick = async () => {
   const name = document.getElementById("aname").value.trim().toLowerCase();
   const port = document.getElementById("aport").value.trim();
   const persona = document.getElementById("apersona").value;
+  const autonomy = document.getElementById("aauto").value;
   const stat = document.getElementById("astat");
   if (!name) { stat.textContent = "name required"; return; }
   stat.textContent = "building sheriff " + name + "…";
   const r = await fetch("/v1/control/agents", {method: "POST",
     headers: {...docsHdr(), "Content-Type": "application/json"},
-    body: JSON.stringify({op: "create", name, persona,
+    body: JSON.stringify({op: "create", name, persona, autonomy,
                           port: port ? parseInt(port) : null})});
   const d = await r.json().catch(() => ({}));
   stat.textContent = r.ok
@@ -1539,7 +1626,8 @@ def handle_chat(payload: dict, emit=None) -> dict:
         name = parts[0].strip().lower()
         persona = parts[1].strip() if len(parts) > 1 else ""
         emit({"stage": "spawn", "name": name})
-        res = agent_create(name, None, persona, creator="chat")
+        res = agent_create(name, None, persona, creator="chat",
+                           autonomy="full")
         if "error" in res:
             out = f"Spawn failed: {res['error']}"
         else:

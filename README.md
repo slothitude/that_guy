@@ -155,9 +155,10 @@ re-drafts and re-gates (`THAT_GUY_D1_PASSES`, default 2), then escalates.
 Still unsure? **Blocked**, with the tentative action shown — he doesn't
 guess quietly.
 
-**d1-2B is RETIRED (owner 12-11).** The decider role is played by the
-hermes lineage itself — few-shot decision prompt, no-think — until the
-fine-tuned D1 adapter takes the post (one lineage, two roles). d1-omni
+**d1-2B is RETIRED (owner 12-11).** The decider role passed to the
+chat brain — hermes-4b first, then **minicpm5** (owner 12-12; hermes-4b
+retired from the seat) — few-shot decision prompt, no-think — until the
+fine-tuned D1 adapter takes the post. d1-omni
 now runs the goal-loop gate; the d1-2B llama-swap entry stays on demand
 like the rest of the retired pool. Confidence from the prompt-decider is
 model-typed; the closed-enum law returns in full when the adapter lands.
@@ -170,12 +171,13 @@ Backends: `d1` (default, d1-2B → d1-omni escalation) · `d1_omni` (pinned) ·
 ## The endpoint — the router as a service
 
 `server.py` wraps llama-swap as an OpenAI-compatible endpoint. Point
-anything that speaks OpenAI (Hermes does) at it and every completion gets
+anything that speaks OpenAI (minicpm5 does) at it and every completion gets
 GSCL stages 2–6 invisibly:
 
-- **Dispatch**: ONE decider round trip — hermes-4b running the few-shot
-  decision prompt, no-think (d1-2B retired 12-11; one lineage, two roles) —
-  lane (general→hermes-4b, coding→qwen4) + depth (light/standard/heavy →
+- **Dispatch**: ONE decider round trip — minicpm5 running the few-shot
+  decision prompt, no-think (`enable_thinking: false`; d1-2B retired
+  12-11, minicpm5 took the hermes seat 12-12) —
+  lane (general→minicpm5, coding→qwen4) + depth (light/standard/heavy →
   budget + fanout). The ask rides in the state; a verdict about a message
   the decider never saw is a coin toss wearing a uniform. Confidence is
   model-typed until the fine-tuned adapter. Pin by name
@@ -199,17 +201,20 @@ GSCL stages 2–6 invisibly:
   the post router cannot retract a half-shipped answer.
 
 Lives at Lappy `~/that_guy-endpoint/` (user unit `that-guy.service`,
-`:8186`, upstream llama-swap `:8180`). Hermes points at it as its provider.
+`:8186`, upstream llama-swap `:8180`). The brains (minicpm5, qwen4)
+resolve through llama-swap behind it.
 
 ### Residency and co-existence
 
 Since d1-2B left the resident post there is **no persistent brain** — the
-card idles at 0 and the `brains` group (qwen4 + hermes-4b, `swap: true`)
-takes turns. They cannot co-exist: ~8.7 GiB demanded on a 6.14 GiB card.
-What CAN sit together: hermes-4b + d1-2B on demand (~5.4 GiB, if the old
-sheriff is ever resurrected), and same-brain parallel calls (fanout runs
+card idles at 0 and the `brains` group (qwen4 + minicpm5, `swap: true`)
+takes turns. They cannot co-exist: ~14 GiB demanded on a 5.8 GiB card.
+What CAN sit together: minicpm5 + d1-omni (`gpu-default` group,
+co-resident by design), and same-brain parallel calls (fanout runs
 on one loaded llama-server instance — no double VRAM). The swap is
-seconds for hermes-4b; the decider keeps the peace.
+seconds for minicpm5 (15B MoE, only ~2.5B active per token); the
+decider keeps the peace. minicpm5 serves 64k ctx (12-12: K=12/28
+expert layers on GPU, q4_1 KV, ~40 tok/s generation on the 3060).
 
 ### Control API
 
@@ -337,6 +342,10 @@ supports.
 The decider is currently the d1 recipe (closed-enum gates over the d1
 models). The next phase trains a **dedicated decision brain** from That
 Guy's own operational history:
+
+> **12-12**: minicpm5 now holds both runtime roles (general worker +
+> decider). This plan was written against the hermes-4b base; whether
+> the adapter retargets to minicpm5 is an open question.
 
 - **One lineage, two roles**: base = Qwen3-Hermes-4B (Apache-2.0). Hermes
   stays the general worker, untouched. A **D1 adapter** (QLoRA, loaded

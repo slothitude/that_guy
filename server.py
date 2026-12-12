@@ -42,6 +42,7 @@ THAT_GUY_LOG (path), THAT_GUY_SETTINGS (path).
 from __future__ import annotations
 
 import json
+import re
 import os
 import sys
 import threading
@@ -65,6 +66,12 @@ LOG_PATH = os.environ.get("THAT_GUY_LOG", "")
 SETTINGS_PATH = os.environ.get(
     "THAT_GUY_SETTINGS",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json"))
+GLOSSARY_PATH = os.environ.get(
+    "THAT_GUY_GLOSSARY",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "glossary.json"))
+APPENDIX_PATH = os.environ.get(
+    "THAT_GUY_APPENDIX",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "appendices.json"))
 MEMORY_PATH = os.environ.get(
     "THAT_GUY_MEMORY",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "memory.jsonl"))
@@ -492,6 +499,9 @@ CHAT_PAGE = r"""<!doctype html>
     <button class="tab on" id="tab_lore">LORE (SOUL.md)</button>
     <button class="tab" id="tab_prompts">PROMPTS (pre/post gates)</button>
     <button class="tab" id="tab_mem">MEMORY (ledger)</button>
+    <button class="tab" id="tab_glossary">GLOSSARY</button>
+    <button class="tab" id="tab_appx">APPENDICES</button>
+    <button class="tab" id="tab_idx">INDEX</button>
     <button class="tab" id="tab_docs">DOCS (knowledge)</button>
     <span style="flex:1"></span>
     <input class="key" id="edkey" type="password" placeholder="control key (if set)">
@@ -675,7 +685,10 @@ async function streamResponse(chat) {
         if (line.startsWith(": that-guy ")) {
           try { const st = JSON.parse(line.slice(11));
             const label = STAGE_LABEL[st.stage] || st.stage;
-            const extra = st.brain ? " (" + st.brain + (st.secs ? " " + st.secs + "s" : "") + ")" : "";
+            let extra = "";
+            if (st.brain) extra = " (" + st.brain + (st.secs ? " " + st.secs + "s" : "") + ")";
+            else if (st.sites && st.sites.length) extra = " (" + st.sites.join(", ") + ")";
+            else if (st.names && st.names.length) extra = " (" + st.names.slice(0, 4).join(", ") + ")";
             const t = typing.isConnected ? stageEl : (contentEl ? contentEl.querySelector(".stage-line") : null);
             if (t) t.textContent = label + extra;
           } catch (e) {}
@@ -724,7 +737,7 @@ edkey.addEventListener("change", () => localStorage.setItem("tg_key", edkey.valu
 function hdr() { const k = edkey.value.trim();
   return k ? {"Authorization": "Bearer " + k} : {}; }
 function setTab(t) { tab = t;
-  ["lore","prompts","mem","docs"].forEach(x =>
+  ["lore","prompts","mem","glossary","appx","idx","docs"].forEach(x =>
     document.getElementById("tab_" + x).classList.toggle("on", x === t));
   const isDocs = t === "docs";
   edtext0.style.display = isDocs ? "none" : "block";
@@ -734,15 +747,29 @@ function setTab(t) { tab = t;
 document.getElementById("tab_lore").onclick = () => setTab("lore");
 document.getElementById("tab_prompts").onclick = () => setTab("prompts");
 document.getElementById("tab_mem").onclick = () => setTab("mem");
+document.getElementById("tab_glossary").onclick = () => setTab("glossary");
+document.getElementById("tab_appx").onclick = () => setTab("appx");
+document.getElementById("tab_idx").onclick = () => setTab("idx");
 document.getElementById("tab_docs").onclick = () => setTab("docs");
 document.getElementById("edit").onclick = () => { ov.classList.add("open"); setTab(tab); };
 document.getElementById("close").onclick = () => ov.classList.remove("open");
 async function edload() {
   if (tab === "mem") return edloadMem();
+  if (tab === "idx") {
+    const r = await fetch("/v1/control/memory/index", {headers: hdr()});
+    const d = await r.json();
+    edtext.value = JSON.stringify(d, null, 1);
+    edstat.textContent = "smart index (read-only): " + d.memory_entries
+      + " memories, " + (d.docs ? d.docs.chunks : "?") + " doc chunks, "
+      + d.glossary_terms + " glossary terms";
+    return;
+  }
   const r = await fetch("/v1/control/" + tab, {headers: hdr()});
   if (r.status === 401) { edstat.textContent = "denied - set the control key"; return; }
   const d = await r.json();
-  edtext.value = tab === "lore" ? (d.lore ?? "")
+  if (tab === "glossary") edtext.value = JSON.stringify(d.glossary ?? {terms: []}, null, 2);
+  else if (tab === "appx") edtext.value = JSON.stringify(d.appendices ?? {appendices: []}, null, 2);
+  else edtext.value = tab === "lore" ? (d.lore ?? "")
                                 : JSON.stringify(d.prompts ?? {}, null, 2);
   edstat.textContent = "loaded " + tab;
 }
@@ -782,9 +809,12 @@ async function edsaveMem() {
 let body;
 async function edsave() {
   if (tab === "mem") return edsaveMem();
+  if (tab === "idx") { edstat.textContent = "the index is computed, not stored"; return; }
   try {
-    body = tab === "lore" ? {text: edtext.value}
-                          : {prompts: JSON.parse(edtext.value)};
+    if (tab === "glossary") body = {terms: JSON.parse(edtext.value)};
+    else if (tab === "appx") body = {appendices: JSON.parse(edtext.value)};
+    else if (tab === "lore") body = {text: edtext.value};
+    else body = {prompts: JSON.parse(edtext.value)};
   } catch (e) { edstat.textContent = "bad JSON: " + e.message; return; }
   const r = await fetch("/v1/control/" + tab, {method: "POST",
     headers: {...hdr(), "Content-Type": "application/json"},
@@ -972,6 +1002,31 @@ def handle_chat(payload: dict, emit=None) -> dict:
     t0 = time.time()
     _counters["requests"] += 1
 
+    # THE GLOSSARY + APPENDICES (owner 12-12): house vocabulary rides with
+    # every ask; an appendix matching the ask attaches as reference.
+    try:
+        gl = json.load(open(GLOSSARY_PATH, encoding="utf-8")).get("terms", [])
+        if gl:
+            gtxt = "; ".join(f"{t.get('term')} = {t.get('def')}" for t in gl)[:1200]
+            messages = [{"role": "system", "content":
+                         "THE GLOSSARY (house vocabulary - use these terms as the "
+                         "sheriff understands them):\n" + gtxt}] + messages
+    except Exception:
+        pass
+    try:
+        aps = json.load(open(APPENDIX_PATH, encoding="utf-8")).get("appendices", [])
+        if aps:
+            scored = memory.bm25_scores(ask, [
+                {"text": (a.get("title", "") + " " + a.get("text", ""))}
+                for a in aps], key="text")
+            if scored and scored[0][1] > 1.0:
+                a = aps[scored[0][0]]
+                messages = [{"role": "system", "content":
+                             f"APPENDIX {a.get('id', '')} - {a.get('title', '')}:\n"
+                             + (a.get("text", ""))[:1500]}] + messages
+    except Exception:
+        pass
+
     with _lock:
         routing = _settings["routing"]
         budget = json.loads(json.dumps(_settings["depth_budgets"]["standard"]))
@@ -988,7 +1043,9 @@ def handle_chat(payload: dict, emit=None) -> dict:
         hits = web_search(q, n=5)
         emit({"stage": "web_search", "hits": len(hits), "query": q[:60]})
         web_sources = [{"title": h["title"], "url": h["url"]} for h in hits]
-        ctx_text = research_context(q, hits[:3]) or "(no web evidence retrieved)"
+        ctx_text, _g, _pages = research_context(q, hits[:3])
+        if not ctx_text:
+            ctx_text = "(no web evidence retrieved)"
         hdr = ("WEB EVIDENCE (retrieved live - cite as [n]; if it does "
                "not cover the question, say so):\n")
         messages = [{"role": "system", "content": hdr + ctx_text}] + messages
@@ -1006,7 +1063,8 @@ def handle_chat(payload: dict, emit=None) -> dict:
         # AU NEWS LANE (owner 12-12, rsscatalog feeds): pull fresh, ingest
         # into the knowledge base, summarize through the pipeline.
         feeds = docs.fetch_news()
-        emit({"stage": "news_pull", "feeds": len(feeds)})
+        emit({"stage": "news_pull", "feeds": len(feeds),
+              "names": [f["source"].replace("news: ", "") for f in feeds]})
         evidence = "\n\n".join(f["text"] for f in feeds)[:6000]
         summary_ask = ask[len("!news"):].strip() or \
             "Summarize the latest Australian news headlines by source."
@@ -1069,15 +1127,41 @@ def handle_chat(payload: dict, emit=None) -> dict:
         wv = pre.get("web") or {}
         if (wv.get("level") == "needs-web"
                 and (wv.get("confidence") or 0) >= 0.6):
-            hits = web_search(ask, n=5)
-            emit({"stage": "web_search", "hits": len(hits)})
+            news_flavor = any(w in ask.lower() for w in
+                              ("news", "headline", "today", "latest",
+                               "this week", "breaking"))
+            cats = "news" if news_flavor else None
+            hits = web_search(ask, n=5, categories=cats)
+            # OWNER 12-12: name what was used - stages carry the titles
+            emit({"stage": "web_search", "hits": len(hits), "categories": cats,
+                  "sites": [h.get("url", "").split("/")[2]
+                            for h in hits[:4]]})
+            if len(hits) < 2 and news_flavor:
+                # thin web results -> the ingested news archive answers
+                dents = docs.load_docs()
+                archive = [e for e in dents
+                           if str(e.get("source", "")).startswith("news: ")]
+                if archive:
+                    feed_names = sorted({e["source"].replace("news: ", "")
+                                         for e in archive})
+                    ctx_text = "\n\n".join(
+                        f"[{e['source']}]\n{e.get('text', '')}"
+                        for e in archive[-6:])
+                    emit({"stage": "news_archive", "feeds": feed_names})
+                    messages = [{"role": "system", "content":
+                                 ("THE NEWS ARCHIVE (ingested earlier from these "
+                                  "rss feeds: " + ", ".join(feed_names) + ") - "
+                                  "summarize what it contains, NAME the feeds, "
+                                  "and note it may be hours old:\n" + ctx_text[:5000])}
+                                ] + messages
             if hits:
                 web_sources = [{"title": h["title"], "url": h["url"]}
                                for h in hits]
-                ctx_text = research_context(ask, hits[:3])
+                ctx_text, _g, _pages = research_context(ask, hits[:3])
                 if ctx_text:
                     messages = [{"role": "system", "content":
-                                 ("WEB EVIDENCE (retrieved live - cite as [n]; "
+                                 ("WEB EVIDENCE (retrieved live from these sites - "
+                                  "cite as [n] and NAME the website in your answer; "
                                   "if it does not cover the question, say so):\n")
                                  + ctx_text}] + messages
     log(f"ask {ask[:60]!r} -> brain {brain} (rounds {budget.get('rounds')})")
@@ -1263,13 +1347,15 @@ def models_doc() -> dict:
 SEARCH_URL = os.environ.get("THAT_GUY_SEARXNG", "http://127.0.0.1:8896/search")
 READER_URL = os.environ.get("THAT_GUY_JINA", "http://127.0.0.1:8899/")
 
-def web_search(query: str, n: int = 6) -> list:
+def web_search(query: str, n: int = 6, categories: str | None = None) -> list:
     """SearXNG JSON API: [{title, url, snippet}] — empty on engine failure
-    (honest: research proceeds without web evidence rather than guessing)."""
+    (honest: research proceeds without web evidence rather than guessing).
+    categories=news hits SearXNG's news engine for current-events asks."""
     try:
+        extra = f"&categories={categories}" if categories else ""
         req = urllib.request.Request(
             SEARCH_URL + "?format=json&q=" + urllib.parse.quote(query) +
-            "&language=en", headers={"Content-Type": "application/json"})
+            "&language=en" + extra, headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=20) as r:
             d = json.loads(r.read().decode())
         out = []
@@ -1555,6 +1641,60 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"hits": [
                 {"source": h.get("source"), "chunk": h.get("chunk"),
                  "text": str(h.get("text"))[:400]} for h in hits]})
+        elif path == "/v1/control/glossary":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                g = json.load(open(GLOSSARY_PATH, encoding="utf-8"))
+            except Exception:
+                g = {"terms": []}
+            self._send(200, {"glossary": g})
+        elif path == "/v1/control/appendices":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                a = json.load(open(APPENDIX_PATH, encoding="utf-8"))
+            except Exception:
+                a = {"appendices": []}
+            self._send(200, {"appendices": a})
+        elif path == "/v1/control/memory/index":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            stop = {"the", "a", "an", "and", "or", "of", "to", "in", "is",
+                    "for", "on", "with", "what", "who", "how", "why", "it",
+                    "this", "that", "me", "my", "i", "you", "the"}
+            freq = {}
+            days = {}
+            try:
+                with open(MEMORY_PATH, encoding="utf-8", errors="replace") as f:
+                    entries = [json.loads(x) for x in f.read().splitlines()
+                               if x.strip()]
+            except Exception:
+                entries = []
+            for e in entries:
+                for t in re.findall(r"[a-zA-Z]{4,}", str(e.get("ask", ""))):
+                    tl = t.lower()
+                    if tl not in stop:
+                        freq[tl] = freq.get(tl, 0) + 1
+                day = str(e.get("ts", ""))[:10]
+                if day:
+                    days[day] = days.get(day, 0) + 1
+            topics = sorted(freq.items(), key=lambda x: -x[1])[:15]
+            dents = docs.load_docs()
+            self._send(200, {
+                "memory_entries": len(entries),
+                "topics": topics,
+                "days": sorted(days.items())[-14:],
+                "docs": docs.stats(dents),
+                "glossary_terms": len(json.load(
+                    open(GLOSSARY_PATH, encoding="utf-8")).get("terms", [])),
+                "appendices": [a.get("id", "") + " " + a.get("title", "")
+                               for a in json.load(open(
+                                   APPENDIX_PATH, encoding="utf-8"))
+                                   .get("appendices", [])]})
         elif path == "/v1/control/lore":
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",
@@ -1766,6 +1906,31 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                 else:
                     self._send(502, err)
+        if path in ("/v1/control/glossary", "/v1/control/appendices"):
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                update = self._body()
+            except Exception as e:
+                return self._send(400, {"error": {"message": f"bad body: {e}",
+                                                  "type": "invalid_request_error"}})
+            target = GLOSSARY_PATH if path.endswith("glossary") else APPENDIX_PATH
+            key = "terms" if path.endswith("glossary") else "appendices"
+            payload = update.get(key)
+            if not isinstance(payload, list):
+                return self._send(400, {"error": {
+                    "message": f"{key} must be a list",
+                    "type": "invalid_request_error"}})
+            if os.path.exists(target):
+                import shutil
+                shutil.copy2(target, target + ".bak-"
+                             + time.strftime("%Y%m%d-%H%M%S"))
+            with open(target, "w", encoding="utf-8") as f:
+                json.dump({key: payload}, f, indent=2, ensure_ascii=False)
+            log(f"{key.upper()} EDITED ({len(payload)} entries) - the sheriff "
+                f"rewrites his own reference")
+            self._send(200, {"ok": True, "path": target, "count": len(payload)})
         if path in ("/v1/control/lore", "/v1/control/prompts"):
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",

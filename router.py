@@ -221,7 +221,8 @@ def pre_route(ask: str, memory: list[str] | None = None) -> dict:
     12-11: the that_guy loop can do multiple passes). Fallback on a
     first-pass transport failure: flagship defaults, honest error attached.
     """
-    fallback = {"lane": None, "depth": None, "web": None, "brain": BRAINS[1],
+    fallback = {"lane": None, "depth": None, "web": None, "loop": None,
+                "brain": BRAINS[1],
                 "budget": DEPTH_BUDGETS["standard"], "error": None}
     state = ("A message has arrived at the home's front door. THE MESSAGE: "
              + str(ask)[:600])
@@ -255,7 +256,15 @@ def pre_route(ask: str, memory: list[str] | None = None) -> dict:
                         "a local brain cannot know? Judge the ask alone. "
                         "Simple date/time questions do NOT need the web - the "
                         "system clock already provides those."),
-                    "type": "score", "criteria": ["local-ok", "needs-web"]}})
+                    "type": "score", "criteria": ["local-ok", "needs-web"]},
+                 "loop": {
+                    "instructions": _p.get(
+                        "loop_instructions",
+                        "Does completing this ask require MULTIPLE work cycles "
+                        "with self-correction (build then test then fix, "
+                        "research then synthesize, iterate until it works) "
+                        "rather than one reply? Judge the ask alone."),
+                    "type": "score", "criteria": ["single", "loop"]}})
         except Exception as e:
             if i == 0:
                 fallback["error"] = f"{type(e).__name__}: {e}"
@@ -264,19 +273,21 @@ def pre_route(ask: str, memory: list[str] | None = None) -> dict:
         lane = _verdict(ans.get("lane") or {}, ["general", "coding"])
         depth = _verdict(ans.get("depth") or {}, DEPTH_LEVELS)
         web = _verdict(ans.get("web") or {}, ["local-ok", "needs-web"])
-        cand = {"lane": lane, "depth": depth, "web": web}
+        loop = _verdict(ans.get("loop") or {}, ["single", "loop"])
+        cand = {"lane": lane, "depth": depth, "web": web, "loop": loop}
         if best is None or (lane["confidence"] or -1) > (best["lane"]["confidence"] or -1):
             best = cand
         if (lane["confidence"] or 0) >= LANE_MIN_CONF:
             break
     lane, depth = best["lane"], best["depth"]
     web = best.get("web") or {"level": "local-ok", "confidence": None}
+    loop = best.get("loop") or {"level": "single", "confidence": None}
     coding = (lane["level"] == "coding"
               and (lane["confidence"] or 0) >= LANE_MIN_CONF)
     brain = BRAINS[1] if coding else BRAINS[0]
     budget = DEPTH_BUDGETS.get(depth["level"], DEPTH_BUDGETS["standard"])
-    return {"lane": lane, "depth": depth, "web": web, "brain": brain,
-            "budget": budget, "error": None}
+    return {"lane": lane, "depth": depth, "web": web, "loop": loop,
+            "brain": brain, "budget": budget, "error": None}
 
 
 # ------------------------------------------------------------------ post ----

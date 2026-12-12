@@ -1508,6 +1508,12 @@ def handle_chat(payload: dict, emit=None) -> dict:
               "rounds": budget.get("rounds")})
         # THE SHERIFF DECIDES (owner 12-12: "the that_guy needs it"): when
         # his own web question flags the ask, he searches before answering.
+        lv = pre.get("loop") or {}
+        loop_mode = (lv.get("level") == "loop"
+                     and (lv.get("confidence") or 0) >= 0.6)
+        trace["loop"] = lv
+        if loop_mode:
+            emit({"stage": "loop_verdict", "brain": brain})
         wv = pre.get("web") or {}
         if (wv.get("level") == "needs-web"
                 and (wv.get("confidence") or 0) >= 0.6):
@@ -1589,6 +1595,39 @@ def handle_chat(payload: dict, emit=None) -> dict:
         msg0 = (reply.get("choices") or [{}])[0].get("message") or {}
         tool_turn = bool(msg0.get("tool_calls"))
         content = content_of(reply)
+    # D1 DECIDED TO LOOP (owner 12-12: "the d1 just decides to loop - thats
+    # the rule"): multi-cycle self-correction, gated each cycle by the same
+    # verify the ship uses. The model does not choose the bounds: 3 cycles
+    # max, the gate is closed-enum, the loop always ends.
+    if loop_mode and content.strip():
+        LOOP_MAX = 3
+        emit({"stage": "loop_start", "cycles": LOOP_MAX})
+        for cyc in range(2, LOOP_MAX + 1):
+            gate = router.post_verify(ask, content)
+            gate_ship = gate.get("ship")
+            gate_conf = gate.get("confidence")
+            emit({"stage": "loop_gate", "cycle": cyc - 1,
+                  "ship": gate_ship, "confidence": gate_conf})
+            if gate_ship:
+                break
+            ver = {k: (gate.get(k) or {}).get("level")
+                   for k in ("on_ask", "complete")}
+            cont = [{"role": "assistant", "content": content},
+                    {"role": "user", "content":
+                     "Your draft did not pass the sheriff's gate (verdicts: "
+                     + json.dumps(ver, ensure_ascii=False)
+                     + "). Continue toward completing the goal - fix exactly "
+                     "what the verdict flags and output only the improved "
+                     "full answer."}]
+            emit({"stage": "loop_cycle", "cycle": cyc, "brain": brain})
+            hbc = Heartbeat(emit, f"{brain} loop c{cyc}")
+            reply = upstream_chat(brain, messages + cont, max_tokens,
+                                  payload=payload)
+            hbc.done(f"cycle {cyc}")
+            content = content_of(reply)
+            if not content.strip():
+                break
+
     # routed brain; each is post-verified and the best-verified answer
     # ships. Light/standard = single attempt as before.
     with _lock:

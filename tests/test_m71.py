@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import ledger  # noqa: E402  (M7.2: the goal event store)
 import router  # noqa: E402
 import watchdog  # noqa: E402
 import that_guy as tg  # noqa: E402
@@ -26,6 +27,15 @@ def fresh_state():
     return {"version": 1, "goal": "test goal", "status": "active",
             "created": tg.now(), "updated": tg.now(), "queue": [],
             "history": [], "archive": []}
+
+
+def tmp_ledger():
+    """M7.2 patch-up: a throwaway ledger with the test goal already
+    created, so tg.commit() has an active goal to append to."""
+    lg = ledger.Ledger(os.path.join(tempfile.mkdtemp(), "ledger.db"))
+    lg.append(ledger.new_goal_id(), ledger.ET_GOAL_CREATED,
+              {"goal": "test goal", "created": tg.now()})
+    return lg
 
 
 class GateTests(unittest.TestCase):
@@ -76,19 +86,13 @@ class GateTests(unittest.TestCase):
 
     def test_outcomes_are_distinct_in_state(self):
         """Progress and completion never collapse into one history value."""
-        captured = []
-        with patch.object(tg, "save_state",
-                          lambda st: captured.append(json_copy(st))):
+        with patch.object(tg, "LEDGER", tmp_ledger()):
             st = fresh_state()
             watchdog.mark(st, "half done", "progressed", "partial")
             watchdog.mark(st, "all done", tg.DONE, "verified")
-        outcomes = [h["outcome"] for h in captured[-1]["history"]]
+        # commit() refreshes st in place — the history IS the ledger fold
+        outcomes = [h["outcome"] for h in st["history"]]
         self.assertEqual(outcomes, ["progressed", "done"])
-
-
-def json_copy(st):
-    import json
-    return json.loads(json.dumps(st))
 
 
 class DeciderTests(unittest.TestCase):
@@ -100,9 +104,9 @@ class DeciderTests(unittest.TestCase):
         with patch.object(tg, "decide_with", return_value=(
                 "test", tg.valid({"action": "ship it", "why": "looks done",
                                   "confidence": 0.9, "done": True,
-                                  "blocked": False}))):
-            with patch.object(tg, "save_state", lambda s: None):
-                tg.one_decision(st, "test")
+                                  "blocked": False}))), \
+             patch.object(tg, "LEDGER", tmp_ledger()):
+            tg.one_decision(st, "test")
         self.assertEqual(st["status"], "complete-candidate")
         self.assertNotEqual(st["status"], "done")
 
@@ -111,7 +115,7 @@ class DeciderTests(unittest.TestCase):
         d = tg.valid({"action": "ship it", "why": "looks done",
                       "confidence": 0.9, "done": True, "blocked": False})
         with patch.object(tg, "decide_with", return_value=("test", d)), \
-             patch.object(tg, "save_state", lambda s: None), \
+             patch.object(tg, "LEDGER", tmp_ledger()), \
              patch("builtins.input", return_value=""):
             tg.run_loop(st, "test", once=True)
         self.assertEqual(st["status"], "done")
@@ -125,7 +129,7 @@ class DeciderTests(unittest.TestCase):
                             "confidence": 0.5, "done": False, "blocked": False})
         with patch.object(tg, "decide_with",
                           side_effect=[("test", done_d), ("test", plain_d)]), \
-             patch.object(tg, "save_state", lambda s: None), \
+             patch.object(tg, "LEDGER", tmp_ledger()), \
              patch("builtins.input", return_value="s"):
             tg.run_loop(st, "test", once=True)
         self.assertEqual(st["status"], "active")

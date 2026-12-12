@@ -2,3 +2,7 @@ state.json
 __pycache__/
 *.pyc
 dsh-plugin/node_modules/
+ledger.db
+ledger.db-wal
+ledger.db-shm
+ledger.db.tmp

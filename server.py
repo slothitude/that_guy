@@ -202,6 +202,9 @@ def agent_create(name: str, port: int | None, persona: str,
         f.write(unit)
     _systemctl("daemon-reload")
     rc, out = _systemctl("enable --now", f"that-guy-{name}")
+    if rc != 0:
+        time.sleep(2)
+        rc, out = _systemctl("enable --now", f"that-guy-{name}")
     log(f"AGENT CREATED {name!r} on :{port} by {creator} "
         f"(lore {len(persona)} chars) -> {out.strip()[:60]}")
     return {"ok": True, "name": name, "port": port, "dir": adir,
@@ -436,17 +439,113 @@ def self_edit_pass() -> dict:
 
 
 IDLE_SECS = float(os.environ.get("THAT_GUY_IDLE_SECS", "900"))
+# AUTONOMY (owner 12-12): the loop switch. reactive = idle heartbeat
+# asleep; full = heartbeat runs and EVERY action is gated on a
+# d1 decision (idle_gate). The loop never acts on its own.
+AUTONOMY = os.environ.get("THAT_GUY_AUTONOMY", "full")
+
+
+
+HB_CLIENTS: list = []          # SSE subscribers watching the heartbeat
+LAST_HB: dict | None = None
+
+
+def hb_emit(ev: dict) -> None:
+    """Push one heartbeat beat to every live SSE watcher (the GUI orb)."""
+    global LAST_HB
+    LAST_HB = ev
+    for q in list(HB_CLIENTS):
+        try:
+            q.put_nowait(ev)
+        except Exception:
+            pass
+
+
+def idle_self_questions() -> dict:
+    """THE HEARTBEAT (owner 12-12: "heartbeat = the questions i told you").
+    The six self-questions, answered from live idle state - computed fresh
+    each beat, never scripted."""
+    try:
+        with open(MEMORY_PATH, encoding="utf-8", errors="replace") as f:
+            ments = [json.loads(x) for x in f.read().splitlines() if x.strip()]
+    except Exception:
+        ments = []
+    dents = docs.load_docs()
+    unvec = sum(1 for e in dents if not isinstance(e.get("vec"), list))
+    return {
+        "what am I doing?": "idle - waiting for the house to ask me something",
+        "how long have I been at this?":
+            f"{int(time.time() - BOOT_T)}s since boot",
+        "what do I know?":
+            f"{len(ments)} ledger entries, {len(dents)} doc chunks"
+            + (f", {unvec} chunks missing vectors" if unvec else ""),
+        "what should I remember?":
+            "every ask and ship already lands in the ledger and docs - "
+            "nothing extra to memorise",
+        "what should I do next?":
+            "ask the gate whether I need a self-edit; otherwise rest",
+        "am I stuck?": "no - idle is not stuck",
+    }
+
+
+BOOT_T = time.time()
+
+
+def idle_gate() -> dict:
+    """THE LOOP RULE (owner 12-12: "the d1 just decides to loop - thats
+    the rule"). The idle beat may only act if the d1-acting model (the
+    small plug) says so. Low or unknown confidence means rest - no silent
+    action, ever."""
+    _p = router.load_prompts()
+    choices = ["nothing", "self-edit"]
+    q = {"idle": {"type": "choice",
+                  "question": "idle heartbeat: do you need to do anything "
+                              "for yourself right now?",
+                  "instructions": _p.get("idle_instructions",
+                      "self-edit = your own upkeep: re-embed knowledge that "
+                      "lost its vectors and heal the ledger. nothing = rest "
+                      "and wait for the next ask. When nothing is actually "
+                      "broken, choose nothing."),
+                  "choices": choices, "criteria": choices}}
+    state = json.dumps(idle_self_questions(), ensure_ascii=False)[:1500]
+    raw = router.decide_json(state, q, timeout=90)
+    d = raw.get("idle") or {}
+    score = d.get("score")
+    conf = d.get("confidence")
+    choice = (choices[score] if isinstance(score, int)
+              and 0 <= score < len(choices) else "nothing")
+    if not isinstance(conf, (int, float)) or conf < 0.65:
+        choice = "nothing"   # uncertain d1 = rest
+    return {"choice": choice, "confidence": conf,
+            "decider": router.MODEL_SYS1}
 
 
 def idle_heartbeat_loop() -> None:
-    time.sleep(20)   # first self-question shortly after boot
+    autonomy = globals().get("AUTONOMY", "full")
+    if autonomy == "reactive":
+        log("autonomy=reactive - idle heartbeat asleep")
+        return
+    time.sleep(20)   # first heartbeat shortly after boot
     while True:
         try:
-            edits = self_edit_pass()
-            if edits:
-                log("SELF-EDIT: " + json.dumps(edits, ensure_ascii=False))
+            qs = idle_self_questions()
+            log("HEARTBEAT: " + json.dumps(qs, ensure_ascii=False))
+            if _RUN_BUSY["n"]:
+                log("SELF: run in flight - heartbeat stands down this beat")
+                hb_emit({"ts": time.time(), "questions": qs,
+                         "gate": {"choice": "standby", "confidence": None,
+                                  "decider": router.MODEL_SYS1},
+                         "every": IDLE_SECS})
             else:
-                log("SELF: idle beat - nothing needs me")
+                gate = idle_gate()
+                log("IDLE-GATE(d1): " + json.dumps(gate, ensure_ascii=False))
+                hb_emit({"ts": time.time(), "questions": qs, "gate": gate,
+                         "every": IDLE_SECS})
+                if gate.get("choice") == "self-edit":
+                    edits = self_edit_pass()
+                    log("SELF-EDIT: " + json.dumps(edits, ensure_ascii=False))
+                else:
+                    log("SELF: idle beat - d1 says rest")
         except Exception as e:
             log(f"idle heartbeat error: {type(e).__name__}: {e}")
         time.sleep(IDLE_SECS)
@@ -479,6 +578,9 @@ def systemone_shim(payload: dict) -> dict:
     every call captured for the LoRA decision-model dataset."""
     state = str(payload.get("state") or "")
     questions = payload.get("questions") or {}
+    for _q in questions.values():   # criteria optional in the
+        if isinstance(_q, dict) and not _q.get("criteria"):
+            _q["criteria"] = _q.get("choices") or []
     t0 = time.time()
     raw_answers = router.decide_json(
         state, questions,
@@ -534,6 +636,107 @@ def proxy_chat(payload: dict) -> dict:
 
 
 # -------------------------------------------------------------- memory ----
+
+# ------------------------------------------------------ goal ledger ----
+# M7.2 (GSCL v2): the goal event Ledger is the source of truth for goals.
+# Lazy import + guarded calls: a missing or broken ledger can never take
+# the chat lane down. Ships commit as "progressed" - GoalCompleted is
+# M7.4's acceptance gate, never the model's word. While NO goal is active
+# the chat path is byte-identical to before (three stores stay separate:
+# goal ledger vs memory.jsonl routing memory vs train.jsonl capture).
+
+LEDGER_DB = os.environ.get("THAT_GUY_LEDGER_DB",
+                           os.path.join(BASE, "ledger.db"))
+_goal_ledger = None
+
+
+def goal_ledger():
+    global _goal_ledger
+    if _goal_ledger is None:
+        import ledger
+        _goal_ledger = ledger.Ledger(LEDGER_DB)
+    return _goal_ledger
+
+
+def _goal_active():
+    try:
+        return goal_ledger().active_goal_id()
+    except Exception as e:
+        log(f"goal ledger down: {type(e).__name__}: {e}")
+        return None
+
+
+def goal_create(text: str, source: str = "control") -> dict:
+    import ledger
+    lg = goal_ledger()
+    gid = ledger.new_goal_id()
+    lg.append(gid, ledger.ET_GOAL_CREATED, {
+        "goal": text, "supersedes_goal_id": _goal_active(),
+        "source": source})
+    return lg.projection(gid)
+
+
+def _pv_verdict(pv: dict) -> str:
+    pv = pv or {}
+    if ((pv.get("lie") or {}).get("level")) == "fabricated":
+        return "REFUTED"
+    return "PROVED" if pv.get("ship") else "INSUFFICIENT"
+
+
+def _goal_decision(gid, ask, trace, brain, emit):
+    """DecisionProposed + ask receipt: the controller decided to answer."""
+    try:
+        import ledger
+        pre = trace.get("pre_route") or {}
+        ev = goal_ledger().append(gid, ledger.ET_DECISION_PROPOSED, {
+            "action": f"answer: {ask[:120]}",
+            "why": f"lane {pre.get('lane', {}).get('level')} depth "
+                   f"{pre.get('depth', {}).get('level')} brain {brain}",
+            "source": "endpoint", "confidence": None, "from_queue": False,
+            "popped_queue": False, "candidates": [], "decision": "ACT"})
+        goal_ledger().append(gid, ledger.ET_RECEIPT_RECORDED, {
+            "kind": "ask", "text": ask[:2000]}, causation_id=ev["event_id"])
+        emit({"stage": "goal_event", "event": "DecisionProposed"})
+        return ev["event_id"]
+    except Exception as e:
+        log(f"goal decision skipped: {type(e).__name__}: {e}")
+        return None
+
+
+def _goal_verify(gid, dec_id, ask, pv, emit):
+    if not gid or not pv:
+        return
+    try:
+        import ledger
+        pv = pv or {}
+        goal_ledger().append(gid, ledger.ET_VERIFICATION_RECORDED, {
+            "verdict": _pv_verdict(pv), "done": bool(pv.get("ship")),
+            "progressed": bool(pv.get("ship")),
+            "conf": pv.get("confidence"),
+            "note": json.dumps({k: ((pv.get(k) or {}).get("level"))
+                                for k in ("on_ask", "complete", "lie")}),
+            "action": f"answer: {ask[:120]}", "gate": "post_verify"},
+            causation_id=dec_id)
+    except Exception as e:
+        log(f"goal verify skipped: {type(e).__name__}: {e}")
+
+
+def _goal_ship(gid, dec_id, ask, content, brain, trace):
+    try:
+        import ledger
+        lg = goal_ledger()
+        pv = trace.get("post_verify") or {}
+        lg.append(gid, ledger.ET_RECEIPT_RECORDED, {
+            "kind": "ship", "text": (content or "")[:2000], "brain": brain,
+            "conf": pv.get("confidence")}, causation_id=dec_id)
+        lg.append(gid, ledger.ET_TRANSITION_COMMITTED, {
+            "outcome": "progressed", "append": True,
+            "action": f"answered: {ask[:120]}",
+            "why": f"ship conf {pv.get('confidence')}",
+            "source": "endpoint", "via": "endpoint"}, causation_id=dec_id)
+    except Exception as e:
+        log(f"goal ship skipped: {type(e).__name__}: {e}")
+
 
 def remember(entry: dict) -> None:
     """Append one routing outcome to the ledger with its embedding vector —
@@ -708,6 +911,21 @@ CHAT_PAGE = r"""<!doctype html>
     .sidebar { position: fixed; z-index: 50; height: 100%; box-shadow: 4px 0 24px rgba(0,0,0,0.4); }
     .sidebar.collapsed { box-shadow: none; }
   }
+/* ---- the spark of life: idle heartbeat ---- */
+#hbbar{position:fixed;left:0;right:0;bottom:0;height:34px;display:flex;align-items:center;gap:10px;padding:0 14px;background:rgba(18,20,24,.93);border-top:1px solid #2a2d33;font:12px/1.4 ui-monospace,monospace;color:#9aa3ad;z-index:60;cursor:pointer;backdrop-filter:blur(6px)}
+#hborb{width:10px;height:10px;border-radius:50%;background:#3ddc84;box-shadow:0 0 8px rgba(61,220,132,.6);animation:hbbreathe 3.6s ease-in-out infinite;flex:none}
+#hborb.beat{animation:hbbreathe 3.6s ease-in-out infinite,hbbeat .9s ease-out}
+@keyframes hbbreathe{0%,100%{transform:scale(1);opacity:.7}50%{transform:scale(1.3);opacity:1}}
+@keyframes hbbeat{0%{box-shadow:0 0 0 0 rgba(61,220,132,.5)}100%{box-shadow:0 0 0 14px rgba(61,220,132,0)}}
+#hbtxt{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#hbgate{flex:none;padding:2px 9px;border-radius:10px;background:#16241b;color:#3ddc84;border:1px solid #24402e}
+#hbgate.edit{background:#2b2214;color:#ffb74d;border-color:#55432a}
+#hbpanel{position:fixed;left:0;right:0;bottom:34px;max-height:46vh;overflow:auto;background:rgba(18,20,24,.97);border-top:1px solid #2a2d33;padding:14px 18px;font:12.5px/1.8 ui-monospace,monospace;color:#c7ced6;display:none;z-index:60}
+#hbpanel.open{display:block}
+#hbpanel h4{margin:0 0 8px;color:#8ab4f8;font-size:11px;letter-spacing:.14em;text-transform:uppercase}
+#hbpanel .q{color:#8ab4f8}
+#hbpanel .meta{color:#5f6672;margin-top:10px}
+body.hblive{padding-bottom:36px}
 </style>
 </head>
 <body>
@@ -1436,7 +1654,52 @@ function stageToast(msg) {
 }
 
 renderChatList();
+/* ---- the spark of life: live idle heartbeat ---- */
+(function(){
+  var bar=document.getElementById("hbbar"),orb=document.getElementById("hborb"),
+      txt=document.getElementById("hbtxt"),gate=document.getElementById("hbgate"),
+      panel=document.getElementById("hbpanel"),qsEl=document.getElementById("hbqs"),
+      meta=document.getElementById("hbmeta");
+  bar.addEventListener("click",function(){panel.classList.toggle("open");});
+  var last=null,nextAt=0;
+  function fmt(s){s=Math.max(0,Math.floor(s));return s<60?s+"s":Math.floor(s/60)+"m "+(s%60)+"s";}
+  setInterval(function(){
+    if(!last)return;
+    meta.textContent="beat "+fmt(Date.now()/1000-last.ts)+" ago · next in "+fmt(nextAt)+" · decider "+(last.gate&&last.gate.decider||"?");
+    nextAt-=1;
+  },1000);
+  function show(ev){
+    last=ev;nextAt=ev.every-(Date.now()/1000-ev.ts);
+    var ent=Object.entries(ev.questions||{});
+    if(!ent.length)return;
+    var i=Math.floor(Date.now()/9000)%ent.length;      // the questions breathe in turn
+    txt.textContent=ent[i][0]+"  "+ent[i][1];
+    if(ev.gate){
+      gate.textContent=ev.gate.choice+" "+(ev.gate.confidence!=null?Number(ev.gate.confidence).toFixed(2):"?");
+      gate.className=ev.gate.choice==="self-edit"?"edit":"";
+    }
+    qsEl.innerHTML=ent.map(function(p){return '<div><span class="q">'+p[0]+"</span>  "+p[1]+"</div>";}).join("");
+    orb.classList.remove("beat");void orb.offsetWidth;orb.classList.add("beat");
+  }
+  function connect(){
+    var k=localStorage.getItem("tg_key")||"";
+    var es=new EventSource("/v1/heartbeat"+(k?"?key="+encodeURIComponent(k):""));
+    es.onmessage=function(e){try{show(JSON.parse(e.data));document.body.classList.add("hblive");}catch(_){}}
+    es.onerror=function(){txt.textContent="heartbeat lost - reaching again…";};
+  }
+  connect();
+})();
 </script>
+<div id="hbbar" title="that_guy's idle heartbeat - click for the six questions">
+  <span id="hborb"></span>
+  <span id="hbtxt">waking…</span>
+  <span id="hbgate">&hellip;</span>
+</div>
+<div id="hbpanel">
+  <h4>the heartbeat of self-question</h4>
+  <div id="hbqs"></div>
+  <div class="meta" id="hbmeta"></div>
+</div>
 </body>
 </html>
 """
@@ -1541,7 +1804,19 @@ class Heartbeat:
             pass
 
 
+_RUN_BUSY = {"n": 0}   # runs in flight; the idle heartbeat stands
+                       # down while it is >0 (never talk over a run)
+
+
 def handle_chat(payload: dict, emit=None) -> dict:
+    _RUN_BUSY["n"] += 1
+    try:
+        return _handle_chat(payload, emit)
+    finally:
+        _RUN_BUSY["n"] -= 1
+
+
+def _handle_chat(payload: dict, emit=None) -> dict:
     """emit(stage: dict) — live progress callback; the SSE handler passes
     one that streams status chunks, so a consumer sees what the router is
     doing instead of staring at silence. Non-streaming: stays silent."""
@@ -1753,7 +2028,7 @@ def handle_chat(payload: dict, emit=None) -> dict:
     log(f"ask {ask[:60]!r} -> brain {brain} (rounds {budget.get('rounds')})")
 
     max_tokens = int(payload.get("max_tokens") or 0) or budget[brain]
-    emit({"stage": "brain_call", "brain": brain, "max_tokens": max_tokens})
+    if emit: emit({"stage": "brain_call", "brain": brain, "max_tokens": max_tokens})
 
     # owner 12-12: "when in system1 mode it does not need to think" — the
     # think-first call burned its whole budget and forced a no-think retry
@@ -1809,6 +2084,7 @@ def handle_chat(payload: dict, emit=None) -> dict:
             gate_conf = gate.get("confidence")
             emit({"stage": "loop_gate", "cycle": cyc - 1,
                   "ship": gate_ship, "confidence": gate_conf})
+            _goal_verify(gid, goal_dec, ask, gate, emit)
             if gate_ship:
                 break
             ver = {k: (gate.get(k) or {}).get("level")
@@ -1838,6 +2114,12 @@ def handle_chat(payload: dict, emit=None) -> dict:
         fanout_on = (_settings["fanout"]
                      and (trace.get("pre_route") or {}).get("depth", {})
                      .get("level") == "heavy" and "pinned" not in trace)
+    # M7.2: while a goal is active, every ask is a controller decision
+    # and its answer a receipt in the goal Ledger. No goal -> no-op.
+    gid = _goal_active()
+    goal_dec = None
+    if gid:
+        goal_dec = _goal_decision(gid, ask, trace, brain, emit)
     pv = None
     if fanout_on:
         with _lock:
@@ -1868,6 +2150,7 @@ def handle_chat(payload: dict, emit=None) -> dict:
         if best:
             reply, content, pv = best
             trace["fanout"] = {"attempts": n, "verified": verified_n}
+            _goal_verify(gid, goal_dec, ask, best[2], emit)
     else:
         # reply/content already fetched above (with the empty-retry guard)
         emit({"stage": "brain_reply", "brain": brain, "chars": len(content)})
@@ -1886,6 +2169,7 @@ def handle_chat(payload: dict, emit=None) -> dict:
               "confidence": pv.get("confidence"),
               "on_ask": (pv.get("on_ask") or {}).get("level"),
               "complete": (pv.get("complete") or {}).get("level")})
+        _goal_verify(gid, goal_dec, ask, pv, emit)
     if not tool_turn:
         trace["post_verify"] = {k: pv.get(k)
                                 for k in ("ship", "confidence", "escalate_to")}
@@ -1914,6 +2198,7 @@ def handle_chat(payload: dict, emit=None) -> dict:
                 pv2 = router.post_verify(ask, alt_content)
                 emit({"stage": "post_verify", "pass": 2, "ship": pv2.get("ship"),
                       "confidence": pv2.get("confidence")})
+                _goal_verify(gid, goal_dec, ask, pv2, emit)
                 if pv2.get("ship"):
                     trace["escalated"] = esc
                     trace["post_verify"] = pv2
@@ -1933,7 +2218,10 @@ def handle_chat(payload: dict, emit=None) -> dict:
               "ship": trace["post_verify"].get("ship"),
               "conf": trace["post_verify"].get("confidence"),
               "nose": bool(trace.get("pinocchio"))})
-    emit({"stage": "ship", "brain": shipped_brain,
+    if gid:
+        _goal_ship(gid, goal_dec, ask, content,
+                   shipped_brain, trace)
+    if emit: emit({"stage": "ship", "brain": shipped_brain,
           "ship": trace["post_verify"].get("ship"),
           "confidence": trace["post_verify"].get("confidence")})
     if not content.strip() and not tool_turn:
@@ -2096,7 +2384,7 @@ def grounded_answer(query: str, emit=None) -> tuple:
                     good_pages += 1
                 ctx += "\n\n[LEAD-{}] {}\nURL: {}\n{}".format(
                     li, lu, lu, lead_body[:1500])
-    emit({"stage": "evidence_ready", "good_pages": good_pages,
+    if emit: emit({"stage": "evidence_ready", "good_pages": good_pages,
           "chars": len(ctx)})
     sources = [{"n": i + 1, "title": h["title"], "url": h["url"]}
                for i, h in enumerate(hits[:3])]
@@ -2231,6 +2519,41 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif path == "/v1/heartbeat":
+            import queue as _q
+            import urllib.parse as _up
+            keyok = (not API_KEY
+                     or self._authed()
+                     or _up.parse_qs(_up.urlparse(self.path).query)
+                     .get("key", [""])[0] == API_KEY)
+            if not keyok:
+                return self._send(401, {"error": {"message": "bad key"}})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            _hbq = _q.Queue()
+            HB_CLIENTS.append(_hbq)
+            try:
+                if LAST_HB:
+                    self.wfile.write(
+                        f"data: {json.dumps(LAST_HB)}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                while True:
+                    try:
+                        _ev = _hbq.get(timeout=15)
+                        self.wfile.write(
+                            f"data: {json.dumps(_ev)}\n\n".encode("utf-8"))
+                    except _q.Empty:
+                        self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+            except Exception:
+                pass
+            finally:
+                try:
+                    HB_CLIENTS.remove(_hbq)
+                except ValueError:
+                    pass
         elif path in ("/health", "/v1/health"):
             self._send(200, {"ok": True, "service": "that-guy",
                              "upstream": UPSTREAM})
@@ -2242,6 +2565,24 @@ class Handler(BaseHTTPRequestHandler):
                                                   "type": "auth_error"}})
             with _lock:
                 self._send(200, {"settings": _settings, "counters": _counters})
+        elif path == "/v1/control/goal":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                _lg = goal_ledger()
+                _gid = _lg.active_goal_id()
+                _ok, _cerr = _lg.verify_chain()
+                return self._send(200, {
+                    "active_goal_id": _gid,
+                    "goal": _lg.projection(_gid) if _gid else None,
+                    "chain_ok": _ok, "chain_error": _cerr,
+                    "events": _lg.events(limit=50)})
+            except Exception as e:
+                return self._send(501, {"error": {
+                    "message": f"goal ledger unavailable: "
+                               f"{type(e).__name__}: {e}",
+                    "type": "server_error"}})
         elif path == "/v1/control/counters":
             with _lock:
                 self._send(200, _counters)
@@ -2907,6 +3248,35 @@ class Handler(BaseHTTPRequestHandler):
                     f.write(json.dumps(e, ensure_ascii=False) + "\n")
             log(f"MEMORY EDITED op={op} — the routing ledger was rewritten")
             self._send(200, {"ok": True, "total": len(entries)})
+        if path == "/v1/control/goal":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                _body = self._body()
+            except Exception as e:
+                return self._send(400, {"error": {
+                    "message": f"bad body: {e}",
+                    "type": "invalid_request_error"}})
+            _text = str(_body.get("goal") or "").strip()
+            if not _text:
+                return self._send(400, {"error": {
+                    "message": "goal required",
+                    "type": "invalid_request_error"}})
+            try:
+                if _goal_active() and not _body.get("new"):
+                    return self._send(409, {"error": {
+                        "message": "goal already active (body {new: true} "
+                                   "supersedes)",
+                        "type": "invalid_request_error"}})
+                _proj = goal_create(_text, source="control")
+                return self._send(201, {
+                    "active_goal_id": _goal_active(), "goal": _proj})
+            except Exception as e:
+                return self._send(501, {"error": {
+                    "message": f"goal ledger unavailable: "
+                               f"{type(e).__name__}: {e}",
+                    "type": "server_error"}})
         if path == "/v1/control/settings":
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",

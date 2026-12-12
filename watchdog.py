@@ -12,15 +12,15 @@ action at a time — the loop IS the intelligence.
                                           (e.g. 'dsh headless "{action}"')
              unset                     -> YOU are the worker; the loop
                                           prints the action and waits
-  gate     d1 scores the worker's output: progressed/stalled, done/not-done
-           (closed enum, native confidence). Gate lane down -> treated as
-           progressed, honestly noted — a router outage never wedges the
-           loop.
+  gate     d1 scores the worker's output: PROVED / PROGRESS / STALLED /
+           INSUFFICIENT (closed enum, native confidence). Gate lane down
+           -> INSUFFICIENT, fail-closed: no advancement without a verdict.
   re-prod  stalled -> nudge the same action (THAT_GUY_WATCHDOG_NUDGES),
            then re-decide. Rounds cap -> BLOCKED, surfaced, loop exits.
 
-State stays in that_guy's state.json — the watchdog and the CLI are the
-same foreman's two hands.
+State lives in that_guy's event ledger (ledger.db, M7.2) — the watchdog
+and the CLI are the same foreman's two hands; state.json is a rebuilt
+compatibility view.
 
 Env: THAT_GUY_WORKER_CMD (template, {action} placeholder),
 THAT_GUY_WATCHDOG_ROUNDS (8), THAT_GUY_WATCHDOG_NUDGES (2),
@@ -41,6 +41,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ledger  # noqa: E402
 import that_guy as tg  # noqa: E402
 import router  # noqa: E402
 
@@ -129,11 +130,24 @@ def gate(goal: str, action: str, output: str) -> dict:
             "conf": min(confs) if confs else None, "note": None}
 
 
-def mark(st: dict, action: str, outcome: str, note: str) -> None:
-    st["history"].append({"n": len(st["history"]) + 1, "action": action[:120],
-                          "why": note[:200], "source": "watchdog",
-                          "outcome": outcome, "at": tg.now()})
-    tg.save_state(st)
+def mark(st: dict, action: str, outcome: str, note: str,
+         verdict: dict | None = None) -> str | None:
+    """M7.2: two events — the verdict (evidence) first, then the commit.
+    Returns the VerificationRecorded event_id (the proof reference)."""
+    vid = None
+    if verdict is not None:
+        vid = tg.commit(st, ledger.ET_VERIFICATION_RECORDED, {
+            "verdict": verdict.get("verdict"),
+            "done": bool(verdict.get("done")),
+            "progressed": bool(verdict.get("progressed")),
+            "conf": verdict.get("conf"), "note": verdict.get("note"),
+            "action": action[:120], "gate": "d1"},
+            evidence=[{"kind": "worker_output", "text": str(note)[:2000]}]
+        )["event_id"]
+    tg.commit(st, ledger.ET_TRANSITION_COMMITTED, {
+        "outcome": outcome, "append": True, "action": action[:120],
+        "why": note[:200], "source": "watchdog", "via": "watchdog"})
+    return vid
 
 
 def main() -> None:
@@ -146,12 +160,9 @@ def main() -> None:
 
     st = tg.load_state()
     if args.goal and args.goal != st.get("goal"):
-        if st.get("goal"):
-            st["archive"].append({"goal": st["goal"], "status": st.get("status"),
-                                  "created": st.get("created"), "updated": tg.now()})
-        st["goal"], st["status"], st["created"] = args.goal, "active", tg.now()
-        st["queue"], st["history"] = [], []
-        tg.save_state(st)
+        tg.commit(st, ledger.ET_GOAL_CREATED, {
+            "goal": args.goal,
+            "supersedes_goal_id": tg._get_ledger().active_goal_id()})
     st = tg.load_state()
     tg.require_goal(st)
     say(f"watchdog on: {st['goal']}")
@@ -161,9 +172,43 @@ def main() -> None:
     for rnd in range(1, args.rounds + 1):
         say(f"\n— round {rnd}/{args.rounds} —")
         d = tg.one_decision(st, args.backend)
-        if d.get("done") or st.get("status") == "done":
+        if st.get("status") == "done":
             say("GOAL DONE. the watchdog goes back to sleep.")
             return
+        if d.get("done") or st.get("status") == "complete-candidate":
+            # M7.2 / spec law 8: the model's word is not completion —
+            # the gate must confirm with evidence before GoalCompleted.
+            claim = d.get("action") or "(model claims the goal is met)"
+            say("COMPLETE_CANDIDATE — gating the claim (belief is not "
+                "evidence).")
+            v = gate(st["goal"], claim,
+                     "d1 declared the goal complete; gate must confirm "
+                     "with evidence. claim: " + (d.get("why") or "(none)"))
+            mutter(f"  gate: {v['verdict']} done={v['done']} "
+                   f"conf={v.get('conf')} {v.get('note') or ''}")
+            if v["verdict"] == "PROVED" and v["done"]:
+                vid = mark(st, claim, tg.DONE,
+                           f"watchdog round {rnd}: candidate VERIFIED "
+                           f"(gate PROVED)", verdict=v)
+                tg.commit(st, ledger.ET_GOAL_COMPLETED, {
+                    "via": "gate",
+                    "proof_event_ids": [vid] if vid else []})
+                say("GOAL DONE (verified completion — the gate, not the "
+                    "model's word).")
+                return
+            # law 1: the unconfirmed candidate's verdict is still evidence
+            tg.commit(st, ledger.ET_VERIFICATION_RECORDED, {
+                "verdict": v["verdict"], "done": bool(v["done"]),
+                "progressed": bool(v["progressed"]), "conf": v.get("conf"),
+                "note": v.get("note"), "action": claim[:120], "gate": "d1"},
+                evidence=[{"kind": "candidate_claim",
+                           "text": (d.get("why") or "")[:2000]}])
+            tg.commit(st, ledger.ET_GOAL_REVISED, {
+                "status": "active",
+                "reason": f"candidate not confirmed: {v['verdict']}"})
+            mutter(f"  candidate not confirmed ({v['verdict']}) — "
+                   f"the goal stays active")
+            continue
         if d.get("blocked") or st.get("status") == "blocked":
             say("BLOCKED. that_guy says fix the blocker first; "
                 "re-run the watchdog after.")
@@ -179,15 +224,20 @@ def main() -> None:
                    f"progressed={v['progressed']} conf={v.get('conf')} "
                    f"{v.get('note') or ''}")
             if v["done"] and v["verdict"] == "PROVED":
-                mark(st, action, tg.DONE,
-                     f"watchdog round {rnd}: VERIFIED done (gate PROVED)")
+                vid = mark(st, action, tg.DONE,
+                           f"watchdog round {rnd}: VERIFIED done (gate "
+                           f"PROVED)", verdict=v)
+                tg.commit(st, ledger.ET_GOAL_COMPLETED, {
+                    "via": "gate",
+                    "proof_event_ids": [vid] if vid else []})
                 say("GOAL DONE (verified completion — the gate, not the "
                     "worker's word).")
                 return
             if v["verdict"] == "INSUFFICIENT":
                 # GSCL v2 law: unknown is not failed and not progress.
                 mark(st, action, "unknown",
-                     f"watchdog round {rnd}: gate INSUFFICIENT — no advancement")
+                     f"watchdog round {rnd}: gate INSUFFICIENT — no "
+                     f"advancement", verdict=v)
                 if nudge < args.nudges:
                     mutter("  gate insufficient — re-prodding for evidence")
                     continue
@@ -197,7 +247,7 @@ def main() -> None:
                 # M7.1: progress is NOT completion — its own outcome
                 mark(st, action, "progressed",
                      f"watchdog round {rnd}: progressed (partial, unverified "
-                     f"as complete)")
+                     f"as complete)", verdict=v)
                 break
             if nudge < args.nudges:
                 mutter("  stalled — nudging the worker")

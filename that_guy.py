@@ -3,7 +3,9 @@
 
 One goal in. One action out. Over and over until it's done or you're blocked.
 
-Stdlib only. State lives in state.json next to this file.
+Stdlib only. The goal truth lives in the event ledger (ledger.db next to
+this file — append-only, hash-chained; M7.2 GSCL v2). state.json is a
+compatibility view rebuilt from the ledger, never the authority.
 Decision backends live in backends/ — drop in a .py defining decide(ctx), it
 becomes a --backend choice.
 """
@@ -21,7 +23,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 STATE_PATH = ROOT / "state.json"
+LEDGER_PATH = ROOT / "ledger.db"
 BACKENDS_DIR = ROOT / "backends"
+
+import ledger  # noqa: E402  (same dir — the goal event store)
 
 TOLD, DONE, SKIPPED = "told", "done", "skipped"
 
@@ -47,17 +52,92 @@ def die(msg: str) -> None:
 
 # ---------------------------------------------------------------- state ----
 
+LEDGER: "ledger.Ledger | None" = None   # tests replace this directly
+
+
+def _get_ledger() -> "ledger.Ledger":
+    global LEDGER
+    if LEDGER is None:
+        LEDGER = ledger.Ledger(os.environ.get("THAT_GUY_LEDGER_PATH")
+                               or LEDGER_PATH)
+    return LEDGER
+
+
 def load_state() -> dict:
-    if STATE_PATH.exists():
-        return json.loads(STATE_PATH.read_text(encoding="utf-8"))
-    return {"version": 1, "goal": None, "status": None, "created": None,
-            "updated": None, "queue": [], "history": [], "archive": []}
+    """The present, rebuilt from the ledger (M7.2: the ledger is the
+    source of truth). An existing legacy state.json is migrated once,
+    on first touch, into GoalCreated + replayed events."""
+    lg = _get_ledger()
+    if not lg.exists():
+        if STATE_PATH.exists():
+            try:
+                legacy = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+            except Exception:
+                legacy = None
+            if legacy and legacy.get("goal"):
+                _migrate_legacy(legacy)
+                fresh = lg.legacy_state(lg.active_goal_id())
+                ledger.write_state_atomic(fresh, STATE_PATH)
+                return fresh
+        return {"version": 1, "goal": None, "status": None, "created": None,
+                "updated": None, "queue": [], "history": [], "archive": []}
+    return lg.legacy_state(lg.active_goal_id())
+
+
+def _migrate_legacy(legacy: dict) -> str:
+    """Bootstrap a pre-ledger state.json into first ledger events.
+    Nothing is lost: the old archive rides the GoalCreated payload as
+    archived_summary, and every history row replays as its own events
+    with its original timestamp."""
+    lg = _get_ledger()
+    gid = ledger.new_goal_id()
+    lg.append(gid, ledger.ET_GOAL_CREATED, {
+        "goal": legacy.get("goal"), "created": legacy.get("created"),
+        "migrated_from": "state.json",
+        "archived_summary": legacy.get("archive") or []})
+    if legacy.get("queue"):
+        lg.append(gid, ledger.ET_GOAL_REVISED,
+                  {"queue": list(legacy["queue"])})
+    for h in legacy.get("history") or []:
+        d = lg.append(gid, ledger.ET_DECISION_PROPOSED, {
+            "action": str(h.get("action", "")),
+            "why": str(h.get("why", "")),
+            "source": str(h.get("source", "?")),
+            "confidence": h.get("confidence"), "from_queue": False,
+            "popped_queue": False, "candidates": [], "decision": "ACT",
+            "at": h.get("at")})
+        if h.get("outcome") not in (None, TOLD):
+            lg.append(gid, ledger.ET_TRANSITION_COMMITTED, {
+                "outcome": h["outcome"], "target_event_id": d["event_id"],
+                "via": "migrated"})
+    return gid
+
+
+def commit(st: dict, event_type: str, payload: dict, **kw) -> dict:
+    """THE ONE MUTATION SEAM (M7.2). Append a typed event to the ledger,
+    rebuild the projection, regenerate state.json atomically, and refresh
+    `st` in place so every existing reference (run_loop, watchdog) sees
+    the new truth. A GoalCreated starts a new goal_id; everything else
+    appends to the active goal."""
+    lg = _get_ledger()
+    if event_type == ledger.ET_GOAL_CREATED:
+        gid = ledger.new_goal_id()
+    else:
+        gid = lg.active_goal_id()
+        if gid is None:
+            die("no goal in the ledger — start one first")
+    ev = lg.append(gid, event_type, payload, **kw)
+    fresh = lg.legacy_state(lg.active_goal_id())
+    st.clear()
+    st.update(fresh)
+    ledger.write_state_atomic(fresh, STATE_PATH)
+    return ev
 
 
 def save_state(st: dict) -> None:
+    """Compatibility writer only — the ledger owns real state."""
     st["updated"] = now()
-    STATE_PATH.write_text(json.dumps(st, indent=2, ensure_ascii=False) + "\n",
-                          encoding="utf-8")
+    ledger.write_state_atomic(st, STATE_PATH)
 
 
 def require_goal(st: dict) -> None:
@@ -112,6 +192,8 @@ def valid(d: dict) -> dict:
                        if isinstance(conf, (int, float)) else None),
         "escalated": bool(d.get("escalated")),
         "low_confidence": bool(d.get("low_confidence")),
+        "candidates": [[str(a)[:300], str(w)[:400]]
+                       for a, w in (d.get("candidates") or [])][:8],
     }
 
 
@@ -152,19 +234,17 @@ def one_decision(st: dict, backend_name: str) -> dict:
     source, d = decide_with(backend_name, context(st))
     if not d["action"] and not d["done"] and not d["blocked"]:
         die(f"backend '{source}' returned an empty decision")
-    if d["from_queue"] and st["queue"]:
-        st["queue"].pop(0)
-    st["history"].append({"n": len(st["history"]) + 1, "action": d["action"],
-                          "why": d["why"], "source": source, "outcome": TOLD,
-                          "confidence": d.get("confidence"), "at": now()})
-    if d["done"]:
-        # M7.1 (GSCL v2): the model's done is a COMPLETE_CANDIDATE, never a
-        # commit. Only the acceptance gate commits GoalCompleted — at CLI
-        # speed that gate is the owner; in the endpoint it is evidence.
-        st["status"] = "complete-candidate"
-    elif d["blocked"]:
-        st["status"] = "blocked"
-    save_state(st)
+    # M7.1 (GSCL v2): the model's done is a COMPLETE_CANDIDATE, never a
+    # commit. Only the acceptance gate commits GoalCompleted — at CLI
+    # speed that gate is the owner; in the endpoint it is evidence.
+    decision = ("COMPLETE_CANDIDATE" if d["done"]
+                else "BLOCK" if d["blocked"] else "ACT")
+    commit(st, ledger.ET_DECISION_PROPOSED, {
+        "action": d["action"], "why": d["why"], "source": source,
+        "confidence": d.get("confidence"), "from_queue": d["from_queue"],
+        "popped_queue": bool(d["from_queue"]) and bool(st["queue"]),
+        "candidates": d.get("candidates") or [],
+        "decision": decision})
     say("THAT GUY says:")
     say(f"  -> {d['action']}")
     if d["why"]:
@@ -187,6 +267,12 @@ def verdict(st: dict) -> None:
         say(f"THAT GUY: You're blocked. Fix the blocker, then come back.  ({st['goal']})")
 
 
+def _last_decision_id() -> str | None:
+    evs = [e for e in _get_ledger().events(_get_ledger().active_goal_id())
+           if e["event_type"] == ledger.ET_DECISION_PROPOSED]
+    return evs[-1]["event_id"] if evs else None
+
+
 def run_loop(st: dict, backend_name: str, once: bool) -> None:
     while st["status"] in ("active", "complete-candidate"):
         d = one_decision(st, backend_name)
@@ -195,27 +281,32 @@ def run_loop(st: dict, backend_name: str, once: bool) -> None:
             # the owner at CLI speed. Commit only on explicit confirmation.
             say("COMPLETE_CANDIDATE: that_guy believes the goal is met, "
                 "but belief is not evidence. Commit it?")
+            commit(st, ledger.ET_HUMAN_INPUT_REQUESTED, {
+                "request": "Commit COMPLETE?",
+                "options": ["commit", "keep_working"],
+                "decision_event_id": _last_decision_id()})
             try:
                 ans = input("  [Enter]=commit COMPLETE  s=keep working: "
                             ).strip().lower()
             except (EOFError, KeyboardInterrupt):
                 print()
-                st["status"] = "active"
+                commit(st, ledger.ET_GOAL_REVISED,
+                       {"status": "active",
+                        "reason": "candidate left open"})
                 mutter("Candidate left open — the goal stays active. "
                        "Come back:  python that_guy.py")
-                save_state(st)
                 return
             if ans in ("", "d", "done", "y"):
-                st["status"] = "done"
-                st["history"][-1]["outcome"] = DONE
-                st["history"][-1]["why"] = (st["history"][-1].get("why", "")
-                                            + " [owner committed "
-                                            "COMPLETE_CANDIDATE]").strip()
-                save_state(st)
+                commit(st, ledger.ET_TRANSITION_COMMITTED, {
+                    "outcome": DONE, "via": "owner",
+                    "target_event_id": _last_decision_id(),
+                    "why_suffix": "[owner committed COMPLETE_CANDIDATE]"})
+                commit(st, ledger.ET_GOAL_COMPLETED, {
+                    "via": "owner",
+                    "proof_event_ids": [_last_decision_id()]})
                 verdict(st)
                 return
-            st["status"] = "active"
-            save_state(st)
+            commit(st, ledger.ET_GOAL_REVISED, {"status": "active"})
             continue
         if d["done"] or d["blocked"]:
             verdict(st)
@@ -229,21 +320,23 @@ def run_loop(st: dict, backend_name: str, once: bool) -> None:
             mutter("Paused. He remembers. Come back:  python that_guy.py")
             return
         if ans in ("", "d", "done"):
-            st["history"][-1]["outcome"] = DONE
+            outcome = DONE
         elif ans in ("s", "skip"):
-            st["history"][-1]["outcome"] = SKIPPED
+            outcome = SKIPPED
         elif ans in ("b", "block"):
-            st["history"][-1]["outcome"] = SKIPPED
-            st["status"] = "blocked"
+            outcome = SKIPPED
         elif ans in ("q", "quit"):
             mutter("Paused. He remembers. Come back:  python that_guy.py")
-            save_state(st)
+            commit(st, ledger.ET_GOAL_REVISED, {"reason": "paused"})
             return
         else:
             mutter("Enter = did it | s = skip | b = blocked | q = quit "
                    "(unrecognized input counted as skip)")
-            st["history"][-1]["outcome"] = SKIPPED
-        save_state(st)
+            outcome = SKIPPED
+        commit(st, ledger.ET_TRANSITION_COMMITTED, {
+            "outcome": outcome, "n": st["history"][-1]["n"], "via": "cli"})
+        if ans in ("b", "block"):
+            commit(st, ledger.ET_GOAL_BLOCKED, {"reason": None})
     verdict(st)
 
 
@@ -267,8 +360,8 @@ def resolve_last(st: dict, outcome: str, n: int | None) -> None:
     idx = len(st["history"]) - 1 if n is None else n - 1
     if not 0 <= idx < len(st["history"]):
         die(f"No action #{n}. History has {len(st['history'])} entries.")
-    st["history"][idx]["outcome"] = outcome
-    save_state(st)
+    commit(st, ledger.ET_TRANSITION_COMMITTED,
+           {"outcome": outcome, "n": idx + 1, "via": "cli"})
     mutter(f"#{idx + 1} marked {outcome}.")
 
 
@@ -300,16 +393,18 @@ def main() -> None:
         return
     if word == "add" and len(argv) > 1:
         require_goal(st)
-        st["queue"].append(" ".join(argv[1:]))
-        save_state(st)
+        commit(st, ledger.ET_GOAL_REVISED,
+               {"queue": st["queue"] + [" ".join(argv[1:])]})
         mutter(f"queued ({len(st['queue'])} open).")
         return
     if word == "block" and len(argv) > 1:
         require_goal(st)
         if st["history"]:
-            st["history"][-1]["outcome"] = SKIPPED
-        st["status"] = "blocked"
-        save_state(st)
+            commit(st, ledger.ET_TRANSITION_COMMITTED,
+                   {"outcome": SKIPPED, "n": st["history"][-1]["n"],
+                    "via": "cli"})
+        commit(st, ledger.ET_GOAL_BLOCKED,
+               {"reason": " ".join(argv[1:])})
         verdict(st)
         return
 
@@ -318,12 +413,9 @@ def main() -> None:
         if st["goal"] and st["status"] == "active" and not args.new:
             die(f"A goal is already active: \"{st['goal']}\"\n"
                 f"finish it (done/block), or restart with --new.")
-        if st["goal"]:
-            st["archive"].append({"goal": st["goal"], "status": st["status"],
-                                  "history": st["history"]})
-        st.update({"goal": goal_text, "status": "active", "created": now(),
-                   "queue": [], "history": []})
-        save_state(st)
+        commit(st, ledger.ET_GOAL_CREATED, {
+            "goal": goal_text, "created": now(),
+            "supersedes_goal_id": _get_ledger().active_goal_id()})
         mutter(f"New goal: {goal_text}")
     else:
         require_goal(st)

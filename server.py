@@ -1469,13 +1469,32 @@ def grounded_answer(query: str, emit=None) -> tuple:
                for i, h in enumerate(hits[:3])]
     mem_block = ("RECENT LEDGER (untrusted hints - past outcomes for similar "
                  "asks):\n" + "\n".join(mem_lines[:5]) + "\n") if mem_lines else ""
+    # THE GLOSSARY + APPENDICES (owner 12-12: "wire that too") - the
+    # researcher reads the house vocabulary and any matching appendix.
+    try:
+        gl = json.load(open(GLOSSARY_PATH, encoding="utf-8")).get("terms", [])
+        gtxt = "; ".join(f"{t.get('term')} = {t.get('def')}" for t in gl)[:1200]
+    except Exception:
+        gtxt = ""
+    gloss_block = ("THE GLOSSARY (house vocabulary):\n" + gtxt + "\n") if gtxt else ""
+    try:
+        aps = json.load(open(APPENDIX_PATH, encoding="utf-8")).get("appendices", [])
+        scored = memory.bm25_scores(query, [
+            {"text": (a.get("title", "") + " " + a.get("text", ""))}
+            for a in aps], key="text")
+        apx_block = ("APPENDIX {} - {}:\n{}\n".format(
+            aps[scored[0][0]].get("id", ""),
+            aps[scored[0][0]].get("title", ""),
+            (aps[scored[0][0]].get("text", ""))[:1500]) ) if scored and scored[0][1] > 1.0 else ""
+    except Exception:
+        apx_block = ""
     sys = ("You are a web-grounded answer engine. You CANNOT fetch pages, "
            "call functions, or run tools - the EVIDENCE below is everything "
            "you get: full page texts fetched live for this question. Answer "
            "the user's question FROM THAT EVIDENCE ONLY, citing sources "
            "inline as [1] [2]. If the evidence does not cover the question, "
            "say so plainly — never invent, never emit function calls. "
-           + mem_block +
+           + gloss_block + apx_block + mem_block +
            "EVIDENCE:\n" + ctx[:8000] + "\n\n"
            "SOURCES:\n" + json.dumps(sources, ensure_ascii=False))
     reply = upstream_chat(router.BRAINS[0] if hasattr(router, "BRAINS") else

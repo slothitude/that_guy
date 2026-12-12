@@ -107,7 +107,7 @@ def embed_missing(entries: list[dict], cap: int = 200) -> int:
     done = 0
     for i in range(0, len(todo), EMBED_BATCH):
         batch = todo[i:i + EMBED_BATCH]
-        vecs = memory.embed([entries[j]["text"][:1900] for j in batch])
+        vecs = memory.embed([entries[j]["text"][:1300] for j in batch])
         if not vecs:
             break
         for j, v in zip(batch, vecs):
@@ -167,6 +167,13 @@ def fetch_news(per_feed: int = 6) -> list[dict]:
                     continue
                 pd = (it.findtext("pubDate") or "").strip()
                 d = (it.findtext("description") or "").strip()
+                # strip HTML: raw href/attribute blobs are token-dense and
+                # blew the embed context ceiling (seen live 12-12)
+                import re as _re
+                t = _re.sub(r"<[^>]+>", " ", t)
+                d = _re.sub(r"<[^>]+>", " ", d)
+                t = _re.sub(r"\s+", " ", t).strip()
+                d = _re.sub(r"\s+", " ", d).strip()
                 line = f"- {t}" + (f" [{pd}]" if pd else "")
                 if d:
                     line += "\n  " + d[:200]

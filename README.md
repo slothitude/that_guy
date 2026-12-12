@@ -206,6 +206,9 @@ resolve through llama-swap behind it.
 
 ### The sheriff's skills (12-12)
 
+The looping/routing/deciding harness is christened **Kevin/Karen**
+(owner, 12-12).
+
 - **Docs (the librarian)**: `POST /v1/control/docs {op: "upload", name, text}`
   chunks paragraph-wise (1200c/150o), embeds via nomic-embed, searches hybrid
   BM25 + graph (`GET /v1/control/docs/search?q=`). Drop a .txt/.md anywhere on
@@ -233,7 +236,10 @@ resolve through llama-swap behind it.
   endpoint reads via the HTTP/1.1 alternative server (:8899). The embed
   lane self-heals (60s cooldown after a failure — the first embed after a
   llama-swap model swap often times out) and embeds ONE chunk per call
-  (the embedding slot 500s on multi-doc batches).
+  (the embedding slot 500s on multi-doc batches). Embed input is capped at
+  1300 chars — nomic's ~512-token context 500s past it (chunk 17's raw
+  HTML href blobs were token-dense enough to blow it; news ingest now
+  strips HTML before storing).
 - **News (AU feeds)**: `!news` (or `POST /v1/control/docs {op: "news"}`,
   GUI button) pulls the rsscatalog.com Australian feeds (9News, ABC,
   Guardian AU, Crikey, Canberra Times, PerthNow + 8 more), ingests them as
@@ -247,7 +253,10 @@ resolve through llama-swap behind it.
   endpoint reads via the HTTP/1.1 alternative server (:8899). The embed
   lane self-heals (60s cooldown after a failure — the first embed after a
   llama-swap model swap often times out) and embeds ONE chunk per call
-  (the embedding slot 500s on multi-doc batches).
+  (the embedding slot 500s on multi-doc batches). Embed input is capped at
+  1300 chars — nomic's ~512-token context 500s past it (chunk 17's raw
+  HTML href blobs were token-dense enough to blow it; news ingest now
+  strips HTML before storing).
 - **Memory editing**: `POST /v1/control/memory {op: edit/delete/add}` merges
   in place without shredding graph vectors; the page's lore & prompts panel
   has a MEMORY tab (edit in place, `deleted: true` removes, index-less adds).

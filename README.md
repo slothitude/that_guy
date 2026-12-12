@@ -204,6 +204,15 @@ Lives at Lappy `~/that_guy-endpoint/` (user unit `that-guy.service`,
 `:8186`, upstream llama-swap `:8180`). The brains (minicpm5, qwen4)
 resolve through llama-swap behind it.
 
+**12-12 latency law**: light/standard asks go straight to no-think
+(the think-first call burned its budget and forced a retry every time);
+escalations are capped at 4096 no-think (a live 428s escalation forced
+the cap); decider timeout 150s (60s timed out under llama-swap
+queueing and silently fell back); and every stage — including
+heartbeats during long brain grinds — streams as `<deciding>`/`<routing>`
+reasoning deltas, so a consumer sees the whole run live. A standard
+ask that took 100–530s now ships in ~11s.
+
 ### Residency and co-existence
 
 Since d1-2B left the resident post there is **no persistent brain** — the
@@ -392,11 +401,17 @@ a goal**. Every accepted state transition carries its own evidence.
 **Roadmap**: M7.1 stop false commits (DONE — see below) · M7.2 event
 Ledger (stdlib SQLite, hash-chained, replayable) · M7.3 action contracts
 + receipts + execution leases · M7.4 proof-based completion · M7.5
-learned D1 controller on verified trajectories. **M8 (owner canon):
-Hermes as the GSCL execution runtime** — a `that-guy-gscl` Hermes plugin
-(assignment / report / evidence / status / approval + lifecycle hooks),
-an external Ledger service, one goal controller (That Guy), one worker
-runtime (Hermes). Hermes' own `/goal` is fail-open and never commits.
+learned D1 controller on verified trajectories. **M8 (owner canon,
+REVISED 12-12): DSH as the GSCL execution runtime** — `that-guy.patch.yml`
+(already staged on Rog and Lappy) binds the That Guy profile: one goal
+controller (That Guy), one worker runtime (**DSH**, `@deepseek-ai/dsh` —
+`dsh --profile headless "assignment"` is the bounded-assignment surface:
+state + authorised action + acceptance conditions in, execution evidence
+out). Hermes Agent stands beside the loop — integrable and comparable,
+no longer the default execution runtime; its `/goal` is fail-open and
+never commits. The deep-integration path stays a plugin surface
+(assignment / report / evidence / status / approval + lifecycle hooks)
+plus an external Ledger service.
 
 ### M7.1 — stop false commits: DONE
 

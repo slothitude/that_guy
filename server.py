@@ -6,7 +6,7 @@ A model wrapper over llama-swap: point Hermes (or anything that speaks
 OpenAI) HERE instead of at llama-swap, and every chat completion gets the
 full router treatment, invisibly:
 
-  pre-route   lane (general/coding -> hermes-4b/qwen4) + depth (light/
+  pre-route   lane (general/coding -> minicpm5/qwen4) + depth (light/
               standard/heavy -> thinking budget), one d1 systemone round
               trip with ensemble passes
   brain call  forwarded to the chosen brain on llama-swap
@@ -23,7 +23,7 @@ pins that brain — the power-user escape hatch.
 CONTROL API (settings, live-mutable, persisted):
   GET  /v1/control/settings   -> current settings + counters
   POST /v1/control/settings   -> partial update, validated, saved, applied
-       {"brains": ["hermes-4b", "qwen4"],
+       {"brains": ["minicpm5", "qwen4"],
         "lane_min_conf": 0.7, "post_min_conf": 0.6,
         "route_passes": 2, "routing": true,
         "depth_budgets": {"light": {...}, ...}}
@@ -180,7 +180,7 @@ def valid_update(update: dict) -> tuple[dict, str | None]:
                 if not isinstance(b, dict):
                     return {}, f"depth_budgets[{lvl}] must be an object"
                 for brain, tok in b.items():
-                    if brain not in ("qwen4", "hermes-4b", "rounds"):
+                    if brain not in ("qwen4", "minicpm5", "rounds"):
                         return {}, f"unknown budget key: {brain}"
                     if not isinstance(tok, int) or tok <= 0:
                         return {}, f"depth_budgets[{lvl}][{brain}] must be a positive int"
@@ -350,6 +350,40 @@ def content_of(reply: dict) -> str:
     return str(msg.get("content") or "")
 
 
+class Heartbeat:
+    """<routing> progress while a long brain call runs (owner 12-12: "i
+    wait 5 mins then bam the message" - the execute phase was dead air;
+    reasoning deltas now carry the grind). Daemon thread; done() stops it."""
+
+    def __init__(self, emit, label: str, every: float = 20.0):
+        self.emit, self.label, self.every = emit, label, every
+        self.t0 = time.time()
+        self._stop = threading.Event()
+        self._t = threading.Thread(target=self._loop, daemon=True)
+        self._t.start()
+
+    def _loop(self) -> None:
+        n = 0
+        while not self._stop.wait(self.every):
+            n += 1
+            try:
+                self.emit({"stage": "heartbeat", "brain": self.label,
+                           "secs": int(time.time() - self.t0), "n": n})
+            except Exception:
+                pass
+
+    def done(self, note: str = "") -> None:
+        self._stop.set()
+        try:
+            stage = {"stage": "brain_done", "brain": self.label,
+                     "secs": int(time.time() - self.t0)}
+            if note:
+                stage["note"] = note
+            self.emit(stage)
+        except Exception:
+            pass
+
+
 def handle_chat(payload: dict, emit=None) -> dict:
     """emit(stage: dict) — live progress callback; the SSE handler passes
     one that streams status chunks, so a consumer sees what the router is
@@ -364,6 +398,14 @@ def handle_chat(payload: dict, emit=None) -> dict:
     with _lock:
         routing = _settings["routing"]
         budget = json.loads(json.dumps(_settings["depth_budgets"]["standard"]))
+    web_sources = None
+    if payload.get("web_search"):
+        hits = web_search(ask, n=5)
+        web_sources = [{"title": h["title"], "url": h["url"]} for h in hits]
+        ctx_text = research_context(ask, hits[:3]) or "(no web evidence retrieved)"
+        hdr = ("WEB EVIDENCE (retrieved live — cite as [n]; if it does "
+               "not cover the question, say so):\n")
+        messages = [{"role": "system", "content": hdr + ctx_text}] + messages
     if asked_model in router.BRAINS or not routing:
         brain = asked_model if asked_model in router.BRAINS else router.BRAINS[0]
         trace = {"pinned": brain} if asked_model in router.BRAINS \
@@ -383,7 +425,21 @@ def handle_chat(payload: dict, emit=None) -> dict:
     max_tokens = int(payload.get("max_tokens") or 0) or budget[brain]
     emit({"stage": "brain_call", "brain": brain, "max_tokens": max_tokens})
 
+    # owner 12-12: "when in system1 mode it does not need to think" — the
+    # think-first call burned its whole budget and forced a no-think retry
+    # every time (seen live: 31s empty + 64s retry). Light/standard asks go
+    # straight to no-think; heavy keeps thinking unless the caller opted out.
+    depth_level = (trace.get("pre_route") or {}).get("depth", {}).get("level")
+    caller_think = (payload.get("chat_template_kwargs") or {}).get("enable_thinking")
+    if caller_think is not True and depth_level != "heavy":
+        payload = dict(payload or {})
+        payload["chat_template_kwargs"] = {
+            **(payload.get("chat_template_kwargs") or {}),
+            "enable_thinking": False}
+        emit({"stage": "no_think", "depth": depth_level})
+    hb = Heartbeat(emit, brain)
     reply = upstream_chat(brain, messages, max_tokens, payload=payload)
+    hb.done()
     msg0 = (reply.get("choices") or [{}])[0].get("message") or {}
     tool_turn = bool(msg0.get("tool_calls"))   # agent clients live on these
     content = content_of(reply)
@@ -398,8 +454,10 @@ def handle_chat(payload: dict, emit=None) -> dict:
         retry_payload["chat_template_kwargs"] = {
             **(retry_payload.get("chat_template_kwargs") or {}),
             "enable_thinking": False}
+        hb2 = Heartbeat(emit, brain)
         reply = upstream_chat(brain, messages, max_tokens * 2,
                               payload=retry_payload)
+        hb2.done("retry - doubled budget, no-think")
         msg0 = (reply.get("choices") or [{}])[0].get("message") or {}
         tool_turn = bool(msg0.get("tool_calls"))
         content = content_of(reply)
@@ -415,6 +473,7 @@ def handle_chat(payload: dict, emit=None) -> dict:
             n = max(1, int(_settings["fanout_n"]))
         emit({"stage": "fanout", "attempts": n, "brain": brain})
         import concurrent.futures
+        hbf = Heartbeat(emit, f"{brain} fanout x{n}")
         with concurrent.futures.ThreadPoolExecutor(max_workers=n) as ex:
             futs = [ex.submit(upstream_chat, brain, messages, max_tokens,
                               payload=payload) for _ in range(n)]
@@ -434,6 +493,7 @@ def handle_chat(payload: dict, emit=None) -> dict:
                       "ship": pvi.get("ship"), "confidence": pvi.get("confidence")})
                 if best is None or (pvi.get("confidence") or -1) > (best[2].get("confidence") or -1):
                     best = (att, c, pvi)
+        hbf.done(f"{verified_n}/{n} attempts verified")
         if best:
             reply, content, pv = best
             trace["fanout"] = {"attempts": n, "verified": verified_n}
@@ -464,9 +524,15 @@ def handle_chat(payload: dict, emit=None) -> dict:
         emit({"stage": "escalate", "to": esc,
               "why": f"first verdict conf {pv.get('confidence')}"})
         try:
+            hbe = Heartbeat(emit, f"escalate->{esc}")
+            esc_payload = dict(payload or {})
+            esc_payload["chat_template_kwargs"] = {
+                **(esc_payload.get("chat_template_kwargs") or {}),
+                "enable_thinking": False}
             alt = upstream_chat(esc, messages,
-                                max(int(budget.get(esc, 4096)), 4096) * 2,
-                                payload=payload)
+                                min(max(int(budget.get(esc, 4096)), 4096), 4096),
+                                payload=esc_payload)
+            hbe.done()
             alt_content = content_of(alt)
             if alt_content.strip():
                 os.environ["THAT_GUY_CURRENT_BRAIN"] = esc
@@ -531,6 +597,71 @@ def models_doc() -> dict:
         brains = list(_settings["brains"])
     return {"object": "list", "data": [m(VIRTUAL)] + [m(b) for b in brains]}
 
+
+# ------------------------------------------------------ research lane ----
+
+SEARCH_URL = os.environ.get("THAT_GUY_SEARXNG", "http://127.0.0.1:8896/search")
+READER_URL = os.environ.get("THAT_GUY_JINA", "http://127.0.0.1:8898/")
+
+def web_search(query: str, n: int = 6) -> list:
+    """SearXNG JSON API: [{title, url, snippet}] — empty on engine failure
+    (honest: research proceeds without web evidence rather than guessing)."""
+    try:
+        req = urllib.request.Request(
+            SEARCH_URL + "?format=json&q=" + urllib.parse.quote(query) +
+            "&language=en", headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            d = json.loads(r.read().decode())
+        out = []
+        for res in (d.get("results") or [])[:n]:
+            out.append({"title": res.get("title") or "",
+                        "url": res.get("url") or "",
+                        "snippet": (res.get("content") or "")[:400]})
+        return out
+    except Exception as e:
+        log(f"searxng failed: {type(e).__name__}: {e}")
+        return []
+
+def read_page(url: str, max_chars: int = 2400) -> str:
+    """jina-reader: page URL in, markdown out. Failure -> empty."""
+    try:
+        req = urllib.request.Request(READER_URL.rstrip("/") + "/" + url,
+                                     headers={"Content-Type": "text/plain"})
+        with urllib.request.urlopen(req, timeout=45) as r:
+            return r.read().decode(errors="replace")[:max_chars]
+    except Exception as e:
+        log(f"jina read failed for {url[:60]}: {type(e).__name__}")
+        return ""
+
+def research_context(query: str, hits: list) -> str:
+    blocks = []
+    for i, h in enumerate(hits, 1):
+        body = read_page(h["url"])
+        body = body[:1800]
+        blocks.append("[{}] {}\nURL: {}\n{}".format(i, h["title"], h["url"], body))
+    return "\n\n".join(blocks)
+
+def grounded_answer(query: str, emit=None) -> tuple:
+    """THE PROVIDER MOMENT: search the web, read the top pages, answer
+    from the evidence with numbered citations. Returns (answer, sources)."""
+    hits = web_search(query, n=6)
+    if not hits:
+        return ("No web results came back — answering from the model alone, "
+                "unverified."), []
+    ctx = research_context(query, hits[:3])
+    sources = [{"n": i + 1, "title": h["title"], "url": h["url"]}
+               for i, h in enumerate(hits[:3])]
+    sys = ("You are a web-grounded answer engine. You are given SEARCH "
+           "RESULTS with numbered sources. Answer the user's question FROM "
+           "THAT EVIDENCE, citing sources inline as [1] [2]. If the evidence "
+           "does not cover the question, say so plainly — never invent. "
+           "SOURCES:\n" + json.dumps(sources, ensure_ascii=False))
+    reply = upstream_chat(router.BRAINS[0] if hasattr(router, "BRAINS") else
+                          "minicpm5", [
+        {"role": "system", "content": sys},
+        {"role": "user", "content": query}], 1200)
+    answer = (reply.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+    return answer, sources
 
 # ------------------------------------------------------------- handler ----
 
@@ -661,6 +792,32 @@ class Handler(BaseHTTPRequestHandler):
                 _counters["errors"] += 1
                 return self._send(502, {"error": {
                     "message": f"{type(e).__name__}: {e}", "type": "upstream_error"}})
+        if path in ("/v1/research", "/research"):
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            try:
+                payload = self._body()
+            except Exception as e:
+                return self._send(400, {"error": {
+                    "message": f"bad body: {e}", "type": "invalid_request_error"}})
+            query = str(payload.get("query") or payload.get("q") or "").strip()
+            if not query:
+                return self._send(400, {"error": {
+                    "message": "query is required", "type": "invalid_request_error"}})
+            t0 = time.time()
+            try:
+                answer, sources = grounded_answer(query)
+            except Exception as e:
+                _counters["errors"] += 1
+                return self._send(502, {"error": {
+                    "message": f"{type(e).__name__}: {e}", "type": "upstream_error"}})
+            _counters["shipped"] += 1
+            log(f"research {query[:50]!r} -> {len(sources)} sources {time.time()-t0:.1f}s")
+            return self._send(200, {
+                "query": query, "answer": answer, "sources": sources,
+                "model": router.MODEL_SYS1,
+                "created": int(time.time())})
         if path in ("/v1/chat/completions", "/chat/completions"):
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",
@@ -698,6 +855,14 @@ class Handler(BaseHTTPRequestHandler):
                         if s == "escalate":
                             return (f"<routing>escalating to {stage.get('to')} "
                                     f"({stage.get('why')})</routing>\n")
+                        if s == "heartbeat":
+                            return (f"<routing>{stage.get('brain')} working "
+                                    f"{stage.get('secs')}s</routing>\n")
+                        if s == "brain_done":
+                            note = stage.get("note")
+                            tail = f" - {note}" if note else ""
+                            return (f"<routing>{stage.get('brain')} done in "
+                                    f"{stage.get('secs')}s{tail}</routing>\n")
                         return "<routing>" + " ".join(
                             f"{k}={v}" for k, v in stage.items()
                             if k != "stage") + f" [{s}]</routing>\n"

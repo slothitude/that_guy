@@ -645,8 +645,6 @@ def proxy_chat(payload: dict) -> dict:
 # the chat path is byte-identical to before (three stores stay separate:
 # goal ledger vs memory.jsonl routing memory vs train.jsonl capture).
 
-LEDGER_DB = os.environ.get("THAT_GUY_LEDGER_DB",
-                           os.path.join(BASE, "ledger.db"))
 _goal_ledger = None
 
 
@@ -654,7 +652,8 @@ def goal_ledger():
     global _goal_ledger
     if _goal_ledger is None:
         import ledger
-        _goal_ledger = ledger.Ledger(LEDGER_DB)
+        _goal_ledger = ledger.Ledger(os.environ.get("THAT_GUY_LEDGER_DB")
+                                     or os.path.join(BASE, "ledger.db"))
     return _goal_ledger
 
 

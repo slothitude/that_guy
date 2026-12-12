@@ -512,7 +512,7 @@ a goal**. Every accepted state transition carries its own evidence.
   routing memory (`memory.jsonl`), training capture (`train.jsonl`).
 
 **Roadmap**: M7.1 stop false commits (DONE — see below) · M7.2 event
-Ledger (stdlib SQLite, hash-chained, replayable) · M7.3 action contracts
+Ledger (DONE — see below) · M7.3 action contracts
 + receipts + execution leases · M7.4 proof-based completion · M7.5
 learned D1 controller on verified trajectories. **M8 (owner canon,
 REVISED 12-12): DSH as the GSCL execution runtime** — `that-guy.patch.yml`
@@ -539,3 +539,34 @@ plus an external Ledger service.
   undecodable verdict, false-completion claim, PROVED done, partial
   progress, distinct outcomes, candidate-not-done, commit-on-confirmation,
   rejection-keeps-active).
+
+### M7.2 — the event ledger: DONE (12-13, live on Lappy)
+
+- `ledger.py` — the goal source of truth: append-only SQLite events
+  (spec §4 schema), tamper-evident hash chain (content + prev_hash,
+  GENESIS sentinel, `recorded_at` excluded), projection fold producing
+  BOTH the rich nine-field view (verified_facts, failed_attempts,
+  unknown_outcomes, unresolved_conflicts, blocked_reasons,
+  completion_proofs, …) and the legacy `state.json` view. `state.json`
+  is rebuilt from events and atomically written — never the authority.
+- `that_guy.py` — ONE mutation seam (`commit()`): every state change is a
+  typed event (GoalCreated, GoalRevised, DecisionProposed,
+  VerificationRecorded, TransitionCommitted, HumanInputRequested,
+  GoalBlocked, GoalCompleted). Existing state.json migrates once, on
+  first touch, with its history and archive carried intact.
+- `watchdog.py` — the 12-12 gap closed: the raw backend `done` flag no
+  longer ends the loop; the candidate runs the gate and only a PROVED
+  done emits GoalCompleted (law 8). `mark()` = verdict event + commit
+  event, with the proof event_id carried into the completion.
+- endpoint — `GET/POST /v1/control/goal`; while a goal is active every
+  chat ask appends DecisionProposed → VerificationRecorded (per
+  post_verify, lie=fabricated → REFUTED) → ReceiptRecorded →
+  TransitionCommitted(progressed). Ships are never `done` — completion
+  is M7.4's acceptance gate. No goal active -> byte-identical behavior.
+- Laws as tests: `tests/test_m72.py` — 21 green (replay consistency
+  across fresh processes, tamper detected at the exact seq, continuity,
+  migration-once, compat-schema exactness, verifier-outage law 1,
+  owner-commit law 8, watchdog-gap, atomic write). Suite 30/30.
+- Verified live on Lappy (:8186 + rover-01): goal → ask → event chain →
+  fresh-process replay identical → tamper-on-copy detected; live chain
+  clean.

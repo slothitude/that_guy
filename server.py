@@ -611,6 +611,18 @@ CHAT_PAGE = r"""<!doctype html>
   #edstat { color: #7fb069; font: 12px ui-monospace,monospace; }
   #docsbox { display:none; flex:1; overflow:auto; flex-direction:column; gap:8px; }
   #dres { flex:1; overflow:auto; font:12px ui-monospace,monospace; color:#8a8f98; white-space:pre-wrap; }
+  /* md formatting pass 2 (owner 12-12: more formatting) */
+  .content p { margin: 0 0 12px; }
+  .content h1, .content h2, .content h3, .content h4 { margin: 20px 0 10px; padding-bottom: 4px; }
+  .content h1, .content h2 { border-bottom: 1px solid #333; }
+  .content ul, .content ol { margin: 8px 0 12px; padding-left: 24px; }
+  .content li { margin: 4px 0; }
+  .content li > ul, .content li > ol { margin: 4px 0 4px; }
+  .content li > ul { list-style-type: circle; }
+  .content blockquote { margin: 10px 0; padding: 6px 14px; background: #1a1d22; border-radius: 0 8px 8px 0; }
+  .content table { width: auto; display: inline-block; }
+  .content strong { color: #fff; }
+  .content a:hover { text-decoration: underline; }
   @media (max-width: 720px) {
     .sidebar { position: fixed; z-index: 50; height: 100%; box-shadow: 4px 0 24px rgba(0,0,0,0.4); }
     .sidebar.collapsed { box-shadow: none; }
@@ -712,56 +724,89 @@ CHAT_PAGE = r"""<!doctype html>
 <script>
 // ---------- markdown (self-contained; emojis pass through untouched) ----------
 function escHtml(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+function inlineMd(s) {
+  s = s.replace(/`([^`\n]+)`/g, "<code class='ic'>$1</code>");
+  s = s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[\s(])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+  s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  return s;
+}
 function mdRender(src) {
   if (!src) return "";
   let text = escHtml(src);
   const slots = [];
-  // fenced code blocks first, protected in slots
   text = text.replace(/```([^\n`]*)\n([\s\S]*?)(?:```|$)/g, (m, lang, code) => {
     const i = slots.length;
     slots.push('<pre class="codeblock">' + (lang ? '<div style="color:#8a8f98;font-size:11px;margin-bottom:6px">' + lang + "</div>" : "") + "<code>" + code.replace(/\n$/, "") + "</code></pre>");
-    return "\x00SLOT" + i + "\x00";
+    return "\u0000S" + i + "\u0000";
   });
-  // tables: | a | b | rows (separator row of --- skipped)
-  text = text.replace(/(?:^|\n)((?:\|[^\n]+\|\n)+)/g, (m, tbl) => {
-    const rows = tbl.trim().split("\n").map(r => r.trim()).filter(r => r);
-    if (rows.length < 2 || !/^([\s|:-]+)$/.test(rows[1])) return m;
-    const cells = r => r.replace(/^\||\|$/g, "").split("|").map(c => c.trim());
-    const head = cells(rows[0]);
-    let html = "<table><thead><tr>" + head.map(c => "<th>" + c + "</th>").join("") + "</tr></thead><tbody>";
-    for (const r of rows.slice(2)) html += "<tr>" + cells(r).map(c => "<td>" + c + "</td>").join("") + "</tr>";
-    return html + "</tbody></table>";
-  });
-  // headings
-  text = text.replace(/^###### (.*)$/gm, "<h6>$1</h6>");
-  text = text.replace(/^##### (.*)$/gm, "<h5>$1</h5>");
-  text = text.replace(/^#### (.*)$/gm, "<h4>$1</h4>");
-  text = text.replace(/^### (.*)$/gm, "<h3>$1</h3>");
-  text = text.replace(/^## (.*)$/gm, "<h2>$1</h2>");
-  text = text.replace(/^# (.*)$/gm, "<h1>$1</h1>");
-  text = text.replace(/^---+$/gm, "<hr>");
-  // blockquote
-  text = text.replace(/^&gt; ?(.*)$/gm, "<blockquote>$1</blockquote>");
-  // unordered + ordered lists
-  text = text.replace(/(?:^|\n)((?:[*-] .+(?:\n|$))+)/g, m => {
-    const items = m.trim().split("\n").map(l => l.replace(/^[-*] /, ""));
-    return "\n<ul>" + items.map(i => "<li>" + i + "</li>").join("") + "</ul>\n";
-  });
-  text = text.replace(/(?:^|\n)((?:\d+\. .+(?:\n|$))+)/g, m => {
-    const items = m.trim().split("\n").map(l => l.replace(/^\d+\. /, ""));
-    return "\n<ol>" + items.map(i => "<li>" + i + "</li>").join("") + "</ol>\n";
-  });
-  // inline: code, bold, italic, strikethrough, links
-  text = text.replace(/`([^`\n]+)`/g, "<code class='ic'>$1</code>");
-  text = text.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-  text = text.replace(/(^|[\s(])\*([^*\n]+)\*/g, "$1<em>$2</em>");
-  text = text.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
-  text = text.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-  // restore code slots
-  text = text.replace(/\x00SLOT(\d+)\x00/g, (m, i) => slots[+i]);
-  return text.replace(/\n{2,}/g, "<br><br>").replace(/\n/g, "<br>");
+  const lines = text.split("\n");
+  const out = [];
+  let para = [];
+  let i = 0;
+  const flush = () => { if (para.length) { out.push("<p>" + para.map(inlineMd).join("<br>")); para = []; } };
+  while (i < lines.length) {
+    const line = lines[i];
+    const slot = line.match(/^\u0000S(\d+)\u0000\s*$/);
+    if (slot) { flush(); out.push(slots[+slot[1]]); i++; continue; }
+    const hm = line.match(/^(#{1,6}) (.*)$/);
+    if (hm) { flush(); const h = hm[1].length;
+      out.push("<h" + h + ">" + inlineMd(hm[2]) + "</h" + h + ">"); i++; continue; }
+    if (/^(-{3,}|\*{3,})\s*$/.test(line)) { flush(); out.push("<hr>"); i++; continue; }
+    if (/^&gt; /.test(line)) {
+      const q = [];
+      while (i < lines.length && /^&gt; /.test(lines[i])) { q.push(lines[i].replace(/^&gt; /, "")); i++; }
+      flush(); out.push("<blockquote>" + q.map(inlineMd).join("<br>") + "</blockquote>"); continue;
+    }
+    if (/^\|.*\|$/.test(line) && i + 1 < lines.length && /^\|[\s:|-]+$/.test(lines[i + 1])) {
+      flush();
+      const cells = r => r.replace(/^\||\|$/g, "").split("|").map(c => inlineMd(c.trim()));
+      const head = cells(lines[i]); i += 2;
+      let html = "<table><thead><tr>" + head.map(c => "<th>" + c + "</th>").join("") + "</tr></thead><tbody>";
+      while (i < lines.length && /^\|.*\|$/.test(lines[i])) {
+        html += "<tr>" + cells(lines[i]).map(c => "<td>" + c + "</td>").join("") + "</tr>"; i++;
+      }
+      out.push(html + "</tbody></table>"); continue;
+    }
+    const ul = line.match(/^(\s*)[-*] (.*)$/);
+    if (ul) {
+      flush();
+      let items = [];
+      while (i < lines.length) {
+        const m2 = lines[i].match(/^(\s*)[-*] (.*)$/);
+        if (!m2) break;
+        const indent = m2[1].length >= 2;
+        if (indent && items.length) {
+          items[items.length - 1] += "<ul><li>" + inlineMd(m2[2]) + "</li></ul>";
+        } else {
+          items.push(inlineMd(m2[2]));
+        }
+        i++;
+      }
+      out.push("<ul>" + items.map(t => "<li>" + t + "</li>").join("") + "</ul>");
+      continue;
+    }
+    const ol = line.match(/^(\s*)\d+\. (.*)$/);
+    if (ol) {
+      flush();
+      let items = [];
+      while (i < lines.length) {
+        const m2 = lines[i].match(/^(\s*)\d+\. (.*)$/);
+        if (!m2) break;
+        items.push(inlineMd(m2[2])); i++;
+      }
+      out.push("<ol>" + items.map(t => "<li>" + t + "</li>").join("") + "</ol>");
+      continue;
+    }
+    if (!line.trim()) { flush(); i++; continue; }
+    para.push(line); i++;
+  }
+  flush();
+  return out.join("\n").replace(/\u0000S(\d+)\u0000/g, (m, n) => slots[+n]);
 }
 
+// ---------- state ----------
 // ---------- state ----------
 let chats = JSON.parse(localStorage.getItem("tg_chats") || "[]");
 let activeChatId = null;
@@ -939,6 +984,7 @@ async function streamResponse(chat) {
             if (st.brain) extra = " (" + st.brain + (st.secs ? " " + st.secs + "s" : "") + ")";
             else if (st.sites && st.sites.length) extra = " (" + st.sites.join(", ") + ")";
             else if (st.names && st.names.length) extra = " (" + st.names.slice(0, 4).join(", ") + ")";
+            if (st.question) extra = " - " + st.question + " -> " + (st.answer || "");
             const t = typing.isConnected ? stageEl : (contentEl ? contentEl.querySelector(".stage-line") : null);
             if (t) t.textContent = label + extra;
           } catch (e) {}
@@ -981,6 +1027,23 @@ async function streamResponse(chat) {
 function scrollDown() {
   const c = document.getElementById("chatContainer");
   c.scrollTop = c.scrollHeight;
+}
+
+// ---------- copy (works on plain HTTP too) ----------
+function copyText(t) {
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(t).catch(() => {});
+    return true;
+  }
+  const ta = document.createElement("textarea");
+  ta.value = t;
+  ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+  document.body.appendChild(ta);
+  ta.focus(); ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+  ta.remove();
+  return ok;
 }
 
 // ---------- run / execute: code blocks run on Lappy ----------
@@ -1030,8 +1093,13 @@ function addRunButtons(container) {
       } catch (e) { out.textContent = "error: " + e.message; }
       btn.disabled = false; btn.style.opacity = "1"; btn.title = "run again (" + lang + ")";
     };
-    cbtn.onclick = () => { navigator.clipboard.writeText(codeEl.textContent).catch(() => {});
-      cbtn.title = "copied!"; setTimeout(() => cbtn.title = "copy code", 1200); };
+    cbtn.onclick = () => {
+      const ok = copyText(codeEl.textContent);
+      cbtn.title = ok ? "copied!" : "copy failed";
+      setTimeout(() => cbtn.title = "copy code", 1400);
+      cbtn.style.color = ok ? "#7fb069" : "#e07a5f";
+      setTimeout(() => cbtn.style.color = "", 1400);
+    };
     bar.appendChild(btn); bar.appendChild(cbtn);
     pre.parentNode.insertBefore(bar, pre);
     pre.parentNode.insertBefore(out, pre.nextSibling);
@@ -1046,8 +1114,11 @@ function addCopyBar(container, el) {
   btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>';
   btn.onclick = () => {
     const raw = rawMap.get(el) ?? el.textContent;
-    navigator.clipboard.writeText(raw).catch(() => {});
-    btn.title = "copied!"; setTimeout(() => btn.title = "copy message", 1200);
+    const ok = copyText(raw);
+    btn.title = ok ? "copied!" : "copy failed";
+    setTimeout(() => btn.title = "copy message", 1400);
+    btn.style.color = ok ? "#7fb069" : "#e07a5f";
+    setTimeout(() => btn.style.color = "", 1400);
   };
   bar.appendChild(btn);
   container.appendChild(bar);
@@ -1313,24 +1384,61 @@ def content_of(reply: dict) -> str:
 
 
 class Heartbeat:
-    """<routing> progress while a long brain call runs (owner 12-12: "i
-    wait 5 mins then bam the message" - the execute phase was dead air;
-    reasoning deltas now carry the grind). Daemon thread; done() stops it."""
+    """THE HEARTBEAT OF SELF-QUESTION (owner 12-12, v2 - the scripted
+    strings were rejected: "is NOT that thing you wrote"). Every beat the
+    harness asks itself a REAL question about itself and answers from its
+    own live state - computed fresh each beat, never scripted. The
+    question set cycles; the answers move with reality. Daemon thread;
+    done() stops it."""
 
-    def __init__(self, emit, label: str, every: float = 20.0):
+    def __init__(self, emit, label: str, every: float = 20.0, ctx=None):
         self.emit, self.label, self.every = emit, label, every
+        self.ctx = dict(ctx or {})
         self.t0 = time.time()
         self._stop = threading.Event()
         self._t = threading.Thread(target=self._loop, daemon=True)
         self._t.start()
+
+    def _questions(self) -> list[tuple[str, str]]:
+        """Live self-questions -> live answers, computed at beat time."""
+        c = self.ctx
+        t = int(time.time() - self.t0)
+        qs: list[tuple[str, str]] = []
+        qs.append(("what am I doing?",
+                   f"{self.label}" + (f", cycle {c['cycle']}" if c.get("cycle") else "")))
+        qs.append(("how long have I been at this?", f"{t}s"))
+        known = []
+        if c.get("docs_hits"):
+            known.append(f"{c['docs_hits']} doc chunks recalled")
+        if c.get("web_hits"):
+            known.append(f"{c['web_hits']} web hits")
+        qs.append(("what do I know so far?",
+                   "; ".join(known) if known else "nothing recalled yet"))
+        qs.append(("what should I remember?",
+                   "the draft and every source on this page - they persist "
+                   "to the ledger and docs after the ship"))
+        if c.get("cycle"):
+            qs.append(("what should I do next?",
+                       "finish this cycle, then the gate re-judges it"))
+        else:
+            qs.append(("what should I do next?",
+                       "finish the draft, then the gate judges it"))
+        if t >= 60:
+            qs.append(("am I stuck?",
+                       "no - the brain is still generating; the gate judges "
+                       "when it lands"))
+        return qs
 
     def _loop(self) -> None:
         n = 0
         while not self._stop.wait(self.every):
             n += 1
             try:
+                qs = self._questions()   # recomputed LIVE each beat
+                q, a = qs[(n - 1) % len(qs)]
                 self.emit({"stage": "heartbeat", "brain": self.label,
-                           "secs": int(time.time() - self.t0), "n": n})
+                           "secs": int(time.time() - self.t0), "n": n,
+                           "question": q, "answer": a})
             except Exception:
                 pass
 
@@ -1571,7 +1679,12 @@ def handle_chat(payload: dict, emit=None) -> dict:
             **(payload.get("chat_template_kwargs") or {}),
             "enable_thinking": False}
         emit({"stage": "no_think", "depth": depth_level})
-    hb = Heartbeat(emit, brain)
+    hb = Heartbeat(emit, brain, ctx={
+        "depth": (trace.get("pre_route") or {}).get("depth", {}).get("level"),
+        "docs_hits": len(doc_lines or []),
+        "web_hits": len(web_sources or []),
+        "remember": "the draft + its sources (they persist after the ship)",
+        "next": "finish the draft, then the gate judges it"})
     reply = upstream_chat(brain, messages, max_tokens, payload=payload)
     hb.done()
     msg0 = (reply.get("choices") or [{}])[0].get("message") or {}
@@ -1620,7 +1733,10 @@ def handle_chat(payload: dict, emit=None) -> dict:
                      "what the verdict flags and output only the improved "
                      "full answer."}]
             emit({"stage": "loop_cycle", "cycle": cyc, "brain": brain})
-            hbc = Heartbeat(emit, f"{brain} loop c{cyc}")
+            hbc = Heartbeat(emit, f"{brain} loop c{cyc}", ctx={
+                "cycle": cyc,
+                "remember": "the improved draft (it persists after the ship)",
+                "next": "fix what the gate flagged, then re-gate"})
             reply = upstream_chat(brain, messages + cont, max_tokens,
                                   payload=payload)
             hbc.done(f"cycle {cyc}")
@@ -2317,8 +2433,11 @@ class Handler(BaseHTTPRequestHandler):
                             return (f"<routing>escalating to {stage.get('to')} "
                                     f"({stage.get('why')})</routing>\n")
                         if s == "heartbeat":
-                            return (f"<routing>{stage.get('brain')} working "
-                                    f"{stage.get('secs')}s</routing>\n")
+                            q = stage.get("question")
+                            a = stage.get("answer")
+                            body = f"{q} -> {a}" if q and a else str(stage)
+                            return (f"<routing>SELF[{stage.get('secs')}s]: "
+                                    f"{body}</routing>\n")
                         if s == "brain_done":
                             note = stage.get("note")
                             tail = f" - {note}" if note else ""

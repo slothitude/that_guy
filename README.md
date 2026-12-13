@@ -512,8 +512,8 @@ a goal**. Every accepted state transition carries its own evidence.
   routing memory (`memory.jsonl`), training capture (`train.jsonl`).
 
 **Roadmap**: M7.1 stop false commits (DONE — see below) · M7.2 event
-Ledger (DONE — see below) · M7.3 action contracts
-+ receipts + execution leases · M7.4 proof-based completion · M7.5
+Ledger (DONE — see below) · M7.3 action contracts + execution leases
+(DONE — see below) · M7.4 proof-based completion · M7.5
 learned D1 controller on verified trajectories. **M8 (owner canon,
 REVISED 12-12): DSH as the GSCL execution runtime** — `that-guy.patch.yml`
 (already staged on Rog and Lappy) binds the That Guy profile: one goal
@@ -570,3 +570,36 @@ plus an external Ledger service.
 - Verified live on Lappy (:8186 + rover-01): goal → ask → event chain →
   fresh-process replay identical → tamper-on-copy detected; live chain
   clean.
+
+### M7.3 — action contracts + execution leases: DONE (12-13, live)
+
+- `contracts.py` — the decision becomes a machine-checkable contract
+  before dispatch (spec §2): preconditions, intended_effects (HYPOTHESIS —
+  never folded into factual state), proof_plan, risk, approval,
+  idempotency key (family = goal + normalized action hash; key =
+  family:slot). Conservative policy: external > read_only > reversible;
+  external requires human approval, and headless EOF fails CLOSED.
+- **The execution lease is ledger-derived** (§6): `granted=True` +
+  `lease_expected=True` opens it; a receipt/timeout/cancel naming the
+  action closes it; timeout puts the family in pending_reconcile until an
+  ObservationRecorded(kind=reconcile) clears it. Survives crashes and
+  replay — the lease is a fact of history, not process state. Read-only
+  candidates may run while the write lease is held (law 7).
+- `watchdog.py` — `prod()` is the first evidence adapter: the
+  environment's report is RECEIPT evidence, the worker's own words are
+  ATTEMPT evidence (typed apart, §3); the fabricated "WORKER TIMEOUT"
+  marker string is dead — a timeout is unknown. `dispatch()` = contract →
+  authorise → start → prod → receipt|timeout, and a timeout converts the
+  nudge into the reconcile step (one gate probe, one observation, never an
+  immediate re-prod — law 5).
+- Endpoint impact: none by design — chat is read-only reasoning, its
+  receipts carry no action_id, and the fold makes action-less receipts
+  inert (they can never release a lease they did not own).
+- Laws as tests: `tests/test_m73.py` — 24 green (policy, contract
+  determinism, lease-vs-crash-replay, in-flight duplicate refusal via a
+  blocking worker, timeout→unknown→reconcile→retry, candidate path emits
+  no contracts, compat view unpolluted). Suite 54/54.
+- Verified live on Lappy: receipt round (contract → authorised → started
+  → receipt, action state `received`) and timeout round (`sleep 30` vs a
+  3s deadline → ActionTimedOut → reconcile observation → unknown, one
+  dispatch only), chains verified on scratch ledgers.

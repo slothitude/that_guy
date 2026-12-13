@@ -308,10 +308,17 @@ def main() -> None:
         action = d["action"]
         dec_ev = ct.last_decision_event(tg._get_ledger(),
                                         tg._get_ledger().active_goal_id())
-        res = None
 
         for nudge in range(args.nudges + 1):
-            if res is not None and res.get("timed_out"):
+            text = action if nudge == 0 else \
+                f"CONTINUE (previous attempt stalled): {action}"
+            res = dispatch(st, dec_ev, action, slot=f"{rnd}-{nudge}",
+                           worker_text=text)
+            if not res["authorised"]:
+                mutter(f"  dispatch refused: {res['refusal']} — "
+                       f"re-deciding")
+                break
+            if res["timed_out"]:
                 # law 5: unknown is not failed and not progress —
                 # RECONCILE via the proof plan; never an immediate re-prod.
                 v = gate(st["goal"], action,
@@ -346,14 +353,6 @@ def main() -> None:
                          f"{v['verdict']} — outcome stays unknown",
                          verdict=v)
                 break        # the nudge became the reconcile step
-            text = action if nudge == 0 else \
-                f"CONTINUE (previous attempt stalled): {action}"
-            res = dispatch(st, dec_ev, action, slot=f"{rnd}-{nudge}",
-                           worker_text=text)
-            if not res["authorised"]:
-                mutter(f"  dispatch refused: {res['refusal']} — "
-                       f"re-deciding")
-                break
             out = res["out"]
             v = gate(st["goal"], action, out)
             mutter(f"  gate: {v['verdict']} done={v['done']} "

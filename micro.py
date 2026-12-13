@@ -246,6 +246,19 @@ def gate(questions: dict, state_text: str, floor: float = GATE_FLOOR,
         err = f"{type(e).__name__}: {e}"
         via = "rules"
 
+    # malformed answer (missing score) = infra hiccup, not a verdict:
+    # one retry. An ADVERSE answer is a verdict and is never retried.
+    if via == "d1":
+        malformed = any(
+            not isinstance((answers.get(n) or {}).get("score"), int)
+            for n in questions)
+        if malformed:
+            try:
+                answers = router.decide_json(state_text, questions,
+                                             timeout=120)
+            except Exception as e:
+                err = f"retry {type(e).__name__}: {e}"
+
     if via == "d1":
         low = []
         for name, q in questions.items():

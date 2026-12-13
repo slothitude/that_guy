@@ -1,6 +1,6 @@
 {
  "name": "minicpm5-15b-a2.5b",
- "engine": "/home/aaron/micro-engines/minicpm5/llama-server",
+ "engine": "/home/aaron/micro-engines/minicpm5-next/llama-server",
  "alias": "minicpm5",
  "card_gguf": "/opt/hot-models/MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
  "port": 8086,
@@ -13,12 +13,19 @@
  "batch": 2048,
  "ubatch": 512,
  "ngl": 99,
- "env": {"LD_LIBRARY_PATH": "/home/aaron/micro-engines/minicpm5:/usr/lib/x86_64-linux-gnu"},
- "flags": ["--jinja", "--no-webui"],
- "ot": ["blk\\.(12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27)\\.ffn_.*_exps\\.=CPU"],
+ "env": {
+  "LD_LIBRARY_PATH": "/home/aaron/micro-engines/minicpm5-next"
+ },
+ "flags": [
+  "--jinja",
+  "--no-webui"
+ ],
+ "ot": [
+  "blk\\.(12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27)\\.ffn_.*_exps\\.=CPU"
+ ],
  "vram_need_mib": 4400,
  "vram_margin_mib": 200,
  "ram_need_mib": 12000,
  "verified_recipe": true,
- "notes": "recipe transcribed verbatim from /opt/llama-swap/config.yml (read-only) 12-13; ~40 t/s proven on the 6144 MiB card; no engram - block-range expert offload instead"
+ "notes": "recipe transcribed verbatim from /opt/llama-swap/config.yml (read-only) 12-13; ~40 t/s proven on the 6144 MiB card; no engram - block-range expert offload instead; MEASURED OPTIMUM: K=16 no-draft = 31.4 tok/s engine-measured; blanket exps=CPU + DSpark drafting measured 13.1 (slower); DSpark acceptance 25-33% - drafting ships OFF until a drafter is trained on our outputs"
 }

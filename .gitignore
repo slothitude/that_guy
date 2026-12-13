@@ -6,3 +6,4 @@ ledger.db
 ledger.db-wal
 ledger.db-shm
 ledger.db.tmp
+micro_state/

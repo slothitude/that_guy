@@ -1,0 +1,4 @@
+{
+ "_readme": "SLOTHITUDES micro presets - named override diffs applied on launch. Overrides may only touch keys that exist in the pack manifest; every preset rides the d1 preset_ok gate (ctx/kv changes on a 6GB card are judgment calls). Owner-editable live - re-read on every command.",
+ "presets": {}
+}

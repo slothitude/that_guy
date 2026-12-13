@@ -2564,6 +2564,56 @@ class Handler(BaseHTTPRequestHandler):
                                                   "type": "auth_error"}})
             with _lock:
                 self._send(200, {"settings": _settings, "counters": _counters})
+        elif path == "/v1/metrics":
+            # Prometheus-ish text (SLOTHITUDES micro + house counters)
+            with _lock:
+                _c = dict(_counters)
+            lines = [f"that_guy_{k}_total {v}" for k, v in sorted(_c.items())]
+            _mstate = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "micro_state")
+            try:
+                for _f in sorted(os.listdir(_mstate)):
+                    if _f.endswith(".json") and _f != "claude-code.env":
+                        with open(os.path.join(_mstate, _f),
+                                  encoding="utf-8") as _fh:
+                            _st = json.load(_fh)
+                        _pn = _st.get("pack", _f[:-5])
+                        lines.append(f"micro_serve_up"
+                                     f"{{pack=\"{_pn}\"}} 1")
+                        lines.append(f"micro_serve_port"
+                                     f"{{pack=\"{_pn}\"}} "
+                                     f"{_st.get('port')}")
+            except OSError:
+                pass
+            _body = ("\n".join(lines) + "\n").encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type",
+                             "text/plain; version=0.0.4")
+            self.send_header("Content-Length", str(len(_body)))
+            self.end_headers()
+            self.wfile.write(_body)
+        elif path == "/v1/control/micro":
+            if not self._authed():
+                return self._send(401, {"error": {"message": "bad key",
+                                                  "type": "auth_error"}})
+            _mstate = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "micro_state")
+            out = {"serves": {}, "audit_tail": []}
+            try:
+                for _f in sorted(os.listdir(_mstate)):
+                    _fp = os.path.join(_mstate, _f)
+                    if _f.endswith(".json") and _f != "claude-code.env":
+                        try:
+                            with open(_fp, encoding="utf-8") as _fh:
+                                out["serves"][_f[:-5]] = json.load(_fh)
+                        except Exception:
+                            pass
+                    elif _f == "audit.jsonl":
+                        with open(_fp, encoding="utf-8") as _fh:
+                            out["audit_tail"] = _fh.read().splitlines()[-50:]
+            except OSError:
+                out = {"micro": None}
+            return self._send(200, out)
         elif path == "/v1/control/goal":
             if not self._authed():
                 return self._send(401, {"error": {"message": "bad key",

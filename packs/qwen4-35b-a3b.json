@@ -1,0 +1,19 @@
+{
+ "name": "qwen4-35b-a3b",
+ "engine": "/opt/lcpp-q4/build/bin/llama-server",
+ "alias": "qwen4-35b-a3b",
+ "card_gguf": "/opt/hot-models/qwen4/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+ "engram": "/opt/hot-models/qwen4/engram/Qwen4-35B-A3B-engram-Q5_1.gguf_file",
+ "port": 8085,
+ "ctx": 94208,
+ "kv": "q4_1",
+ "np": 1,
+ "threads": 8,
+ "fa": "on",
+ "flags": ["--jinja", "--load-mode", "mmap", "--lazy-mode"],
+ "ot": ["per_layer_token_embd=CPU", "exps=CPU"],
+ "vram_need_mib": 5600,
+ "ram_need_mib": 24000,
+ "verified_recipe": true,
+ "notes": "recipe transcribed verbatim from /opt/llama-swap/config.yml (read-only) 12-13; the .gguf_file suffix on the engram is the lcpp-q4 fork convention - never rename it"
+}

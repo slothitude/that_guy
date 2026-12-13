@@ -499,10 +499,11 @@ def cmd_launch(args) -> None:
             "(log tail above)", 1)
     chat(base, pack.get("alias"), "warm", max_tokens=1, api_key=pack.get("api_key"))
     card3 = card_snapshot()
-    if card3 and card3["free_mib"] < VRAM_MARGIN_MIB:
+    margin = int(pack.get("vram_margin_mib", VRAM_MARGIN_MIB))
+    if card3 and card3["free_mib"] < margin:
         _stop_own(pack["name"], st)
         die(f"VRAM margin gone after warmup (free {card3['free_mib']} "
-            f"MiB < {VRAM_MARGIN_MIB}) — stopped our own child", 1)
+            f"MiB < {margin}) — stopped our own child", 1)
     st["warm"] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                   "card": card3}
     save_state(pack["name"], st)

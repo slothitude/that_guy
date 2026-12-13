@@ -25,7 +25,7 @@ REQUIRED_KEYS = ("name", "engine", "alias", "card_gguf", "port", "ctx",
                  "kv", "np", "threads", "fa", "flags", "ot",
                  "vram_need_mib", "ram_need_mib")
 OPTIONAL_KEYS = ("engram", "env", "ngl", "cache_v", "batch", "ubatch",
-                 "api_key", "verified_recipe", "notes")
+                 "api_key", "verified_recipe", "notes", "vram_margin_mib")
 INT_KEYS = ("port", "ctx", "np", "threads", "vram_need_mib",
             "ram_need_mib")
 FORBIDDEN_PORTS = (8180, 8186)   # llama-swap + the that_guy endpoint

@@ -41,6 +41,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import contracts as ct  # noqa: E402
 import ledger  # noqa: E402
 import that_guy as tg  # noqa: E402
 import router  # noqa: E402
@@ -64,9 +65,12 @@ def worker_cmd() -> str | None:
     return os.environ.get("THAT_GUY_WORKER_CMD") or None
 
 
-def prod(action: str) -> str:
-    """Run the action through the worker; return the output tail d1 will
-    judge. No worker configured -> the owner is the worker."""
+def prod(action: str) -> dict:
+    """M7.3 evidence adapter: the environment's report (exit code, output)
+    is RECEIPT evidence; the worker's own words are ATTEMPT evidence —
+    typed apart per spec section 3. A timeout is never a fabricated
+    marker string: it is unknown, and the loop must reconcile (law 5).
+    (This is the M7.3 version of the M7.1 fail-closed lesson.)"""
     tmpl = worker_cmd()
     if not tmpl:
         say(f"  PROD: {action}")
@@ -75,19 +79,107 @@ def prod(action: str) -> str:
                          "or type what happened: ").strip()
         except EOFError:
             note = ""
-        return note or "(owner reports no output)"
+        return {"out": note or "(owner reports no output)",
+                "exit_code": None, "timed_out": False, "worker": "owner",
+                "attempt_text": note}
     cmd = tmpl.replace("{action}", action.replace('"', "'"))
     mutter(f"  prod -> {cmd[:100]}")
     try:
         r = subprocess.run(cmd, shell=True, capture_output=True,
                            text=True, encoding="utf-8", errors="replace",
                            timeout=WORKER_TIMEOUT)
-        out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
-        code = r.returncode
-    except subprocess.TimeoutExpired:
-        return "WORKER TIMEOUT — the prod ran past its deadline with no output"
-    tail = out[-2000:] if out else "(no output)"
-    return f"exit={code}\n{tail}"
+    except subprocess.TimeoutExpired as e:
+        partial = getattr(e, "stdout", "") or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode("utf-8", "replace")
+        # Windows kills cmd.exe but may orphan grandchildren — the side
+        # effect may have landed after the deadline. That is exactly why
+        # the timeout path reconciles before any retry.
+        return {"out": (partial or "")[-1000:], "exit_code": None,
+                "timed_out": True,
+                "worker": tmpl.split()[0] if tmpl.split() else "subprocess",
+                "attempt_text": ""}
+    out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
+    return {"out": out[-2000:] if out else "(no output)",
+            "exit_code": r.returncode, "timed_out": False,
+            "worker": tmpl.split()[0] if tmpl.split() else "subprocess",
+            "attempt_text": (r.stdout or "")[:2000]}
+
+
+def dispatch(st: dict, decision_event: dict, action_text: str, slot: str,
+             prod_fn=None, worker_text: str | None = None) -> dict:
+    """M7.3: contract -> authorise -> start -> prod -> receipt | timeout.
+    Every step lands in the ledger through the one seam. The contract's
+    idempotency family rides the LOGICAL action (stable across nudges);
+    worker_text is only what the worker is told. Returns
+    {"contract","authorised","refusal","started_event_id",
+     "timeout_event_id","receipt_event_id","out","timed_out"}."""
+    lg = tg._get_ledger()
+    gid = lg.active_goal_id()
+    c = ct.contract_for_decision(decision_event, st, slot=slot,
+                                 worker=(worker_cmd() or "owner"),
+                                 deadline_s=WORKER_TIMEOUT)
+    ev_t, pay, kw = ct.contract_created_event(c)
+    tg.commit(st, ev_t, pay, **kw)
+    check = ct.check_authorisation(lg, gid, c)
+    ev_t, pay, kw = ct.authorisation_event(c, check)
+    tg.commit(st, ev_t, pay, **kw)
+    if check["ask"]:
+        # external/irreversible: the owner decides (spec section 6).
+        # Headless EOF fails CLOSED - never approval, never a hang.
+        human = tg.commit(st, ledger.ET_HUMAN_INPUT_REQUESTED, {
+            "request": f"approve external action: {action_text[:120]}",
+            "options": ["approve", "cancel"],
+            "contract_action_id": c["action_id"],
+            "reason": check["reason"]})
+        say(f"EXTERNAL ACTION (risk={c['risk']}): {action_text}")
+        try:
+            ans = input("  approve? [y]=approve  anything else=cancel: "
+                        ).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            ans = ""
+        if ans == "y":
+            ok = {"granted": True, "reason": None, "ask": False}
+            ev_t, pay, kw = ct.authorisation_event(
+                c, ok, human_event_id=human["event_id"])
+            tg.commit(st, ev_t, pay, **kw)
+        else:
+            ev_t, pay, kw = ct.cancel_event(c, "human declined",
+                                            cause_event_id=human["event_id"])
+            tg.commit(st, ev_t, pay, **kw)
+            return {"contract": c, "authorised": False,
+                    "refusal": "human declined", "started_event_id": None,
+                    "timeout_event_id": None, "receipt_event_id": None,
+                    "out": None, "timed_out": False}
+    elif not check["granted"]:
+        return {"contract": c, "authorised": False,
+                "refusal": check["reason"], "started_event_id": None,
+                "timeout_event_id": None, "receipt_event_id": None,
+                "out": None, "timed_out": False}
+    ev_t, pay, kw = ct.started_event(c, worker=(worker_cmd() or "owner"),
+                                     deadline_s=WORKER_TIMEOUT,
+                                     started_at_epoch=time.time(),
+                                     started_at=tg.now())
+    started = tg.commit(st, ev_t, pay, **kw)
+    res = (prod_fn or prod)(worker_text or action_text)
+    if res["timed_out"]:
+        ev_t, pay, kw = ct.timeout_event(
+            c, started_event_id=started["event_id"],
+            deadline_s=WORKER_TIMEOUT, partial_output=res.get("out") or "",
+            note="worker past its deadline - outcome unknown")
+        to_ev = tg.commit(st, ev_t, pay, **kw)
+        return {"contract": c, "authorised": True, "refusal": None,
+                "started_event_id": started["event_id"],
+                "timeout_event_id": to_ev["event_id"],
+                "receipt_event_id": None, "out": res.get("out") or "",
+                "timed_out": True}
+    ev_t, pay, kw = ct.receipt_event(c, res,
+                                     started_event_id=started["event_id"])
+    rc_ev = tg.commit(st, ev_t, pay, **kw)
+    return {"contract": c, "authorised": True, "refusal": None,
+            "started_event_id": started["event_id"],
+            "timeout_event_id": None, "receipt_event_id": rc_ev["event_id"],
+            "out": res["out"], "timed_out": False}
 
 
 def gate(goal: str, action: str, output: str) -> dict:
@@ -214,11 +306,55 @@ def main() -> None:
                 "re-run the watchdog after.")
             return
         action = d["action"]
+        dec_ev = ct.last_decision_event(tg._get_ledger(),
+                                        tg._get_ledger().active_goal_id())
+        res = None
 
         for nudge in range(args.nudges + 1):
-            prod_action = action if nudge == 0 else \
+            if res is not None and res.get("timed_out"):
+                # law 5: unknown is not failed and not progress —
+                # RECONCILE via the proof plan; never an immediate re-prod.
+                v = gate(st["goal"], action,
+                         res["out"] or "(no output; deadline passed)")
+                mutter(f"  reconcile gate: {v['verdict']} done={v['done']} "
+                       f"conf={v.get('conf')} {v.get('note') or ''}")
+                ev_t, pay, kw = ct.observation_payload(
+                    res["contract"],
+                    f"reconcile after timeout: gate {v['verdict']} "
+                    f"done={v['done']}",
+                    source="gate:d1", verdict=v["verdict"],
+                    cause_event_id=res["timeout_event_id"])
+                tg.commit(st, ev_t, pay, **kw)
+                if v["verdict"] == "PROVED" and v["done"]:
+                    vid = mark(st, action, tg.DONE,
+                               f"watchdog round {rnd}: timeout reconciled "
+                               f"to verified done", verdict=v)
+                    tg.commit(st, ledger.ET_GOAL_COMPLETED, {
+                        "via": "gate",
+                        "proof_event_ids": [vid] if vid else []})
+                    say("GOAL DONE (timeout reconciled to verified "
+                        "completion — the proof plan, not the worker's "
+                        "word).")
+                    return
+                if v["progressed"]:
+                    mark(st, action, "progressed",
+                         f"watchdog round {rnd}: timed out, reconcile says "
+                         f"progressed", verdict=v)
+                else:
+                    mark(st, action, "unknown",
+                         f"watchdog round {rnd}: timeout + reconcile "
+                         f"{v['verdict']} — outcome stays unknown",
+                         verdict=v)
+                break        # the nudge became the reconcile step
+            text = action if nudge == 0 else \
                 f"CONTINUE (previous attempt stalled): {action}"
-            out = prod(prod_action)
+            res = dispatch(st, dec_ev, action, slot=f"{rnd}-{nudge}",
+                           worker_text=text)
+            if not res["authorised"]:
+                mutter(f"  dispatch refused: {res['refusal']} — "
+                       f"re-deciding")
+                break
+            out = res["out"]
             v = gate(st["goal"], action, out)
             mutter(f"  gate: {v['verdict']} done={v['done']} "
                    f"progressed={v['progressed']} conf={v.get('conf')} "

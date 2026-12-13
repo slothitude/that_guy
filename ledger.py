@@ -262,11 +262,13 @@ class Ledger:
              "failed_attempts": [], "unknown_outcomes": [],
              "unresolved_conflicts": [], "blocked_reasons": [],
              "acceptance_conditions": [], "completion_proofs": [],
-             "progressed": [], "receipts": [], "decisions": 0,
+             "progressed": [], "receipts": [], "attempts": [],
+             "observations": [], "decisions": 0,
              "queue": [], "history": []}
         if not gid:
             return p
         dec_row: dict = {}   # DecisionProposed event_id -> history n
+        act: dict = {}       # action_id -> registry entry (insertion order)
         for ev in self.events(gid):
             t, pl, at = ev["event_type"], ev["payload"], ev["occurred_at"]
 
@@ -365,14 +367,81 @@ class Ledger:
                      "via": pl.get("via"),
                      "proof_event_ids": pl.get("proof_event_ids") or []})
             elif t == ET_RECEIPT_RECORDED:
-                p["receipts"].append({"at": at, "kind": pl.get("kind"),
-                                      "text": (pl.get("text") or "")[:400]})
+                r = {"at": at, "kind": pl.get("kind"),
+                     "text": (pl.get("text") or "")[:400]}
+                # action receipts carry extras; endpoint receipts stay
+                # byte-identical in shape (they carry neither field)
+                if pl.get("exit_code") is not None:
+                    r["exit_code"] = pl["exit_code"]
+                if pl.get("action_id"):
+                    r["action_id"] = pl["action_id"]
+                p["receipts"].append(r)
+                # the worker's own words = ATTEMPT evidence, typed apart
+                if pl.get("attempt_text"):
+                    p["attempts"].append({
+                        "at": at, "event_id": ev["event_id"],
+                        "action_id": pl.get("action_id"),
+                        "kind": pl.get("kind"),
+                        "attempt_text": pl["attempt_text"][:400]})
+                # a receipt CLOSES the action it names; an endpoint
+                # receipt (no action_id) is inert — it can never release
+                # a lease it did not own (spec section 6)
+                entry = act.get(pl.get("action_id"))
+                if entry is not None:
+                    entry["state"] = "received"
             elif t == ET_ACCEPTANCE_DEFINED:
                 p["acceptance_conditions"] = list(pl.get("conditions") or [])
             elif t == ET_OBSERVATION_RECORDED:
-                pass   # M7.3 evidence adapter defines the bucket
+                p["observations"].append({
+                    "at": at, "event_id": ev["event_id"],
+                    "kind": pl.get("kind"),
+                    "action_id": pl.get("action_id"),
+                    "source": pl.get("source"),
+                    "text": (pl.get("text") or "")[:400],
+                    "verdict": pl.get("verdict")})
             else:
-                pass   # contract/lease types: M7.3 fold, explicit no-op
+                # action contract/lease types (M7.3): the per-goal action
+                # registry. intended_effects/proof_plan stay in the event
+                # payloads only — they are hypotheses, never facts.
+                entry = act.get(pl.get("action_id"))
+                if t == ET_ACTION_CONTRACT_CREATED:
+                    act[pl["action_id"]] = {
+                        "action_id": pl["action_id"],
+                        "state": "awaiting_authorisation",
+                        "risk": pl.get("risk"),
+                        "approval": pl.get("approval"),
+                        "idempotency_key": pl.get("idempotency_key"),
+                        "idempotency_family": pl.get("idempotency_family"),
+                        "decision_event_id": pl.get("decision_event_id"),
+                        "contract_event_id": ev["event_id"],
+                        "action": (pl.get("action") or "")[:120],
+                        "at": at, "event_id": ev["event_id"]}
+                elif t == ET_ACTION_AUTHORISED and entry is not None:
+                    if pl.get("granted") is True:
+                        entry["state"] = "authorised"
+                    else:
+                        entry["state"] = "refused"
+                        entry["refusal_reason"] = pl.get("refusal_reason")
+                elif t == ET_ACTION_STARTED and entry is not None:
+                    entry["state"] = "running"
+                    entry["started_at"] = at
+                elif t == ET_ACTION_HEARTBEAT and entry is not None:
+                    entry["last_heartbeat"] = at
+                elif t == ET_ACTION_TIMED_OUT and entry is not None:
+                    # law 5: timeout -> unknown, never failed
+                    entry["state"] = "timed_out"
+                    p["unknown_outcomes"].append({
+                        "at": at, "event_id": ev["event_id"],
+                        "via": "action_timeout",
+                        "action_id": pl.get("action_id"),
+                        "idempotency_family": pl.get("idempotency_family"),
+                        "note": pl.get("note")})
+                elif t == ET_ACTION_CANCELLED and entry is not None:
+                    entry["state"] = "cancelled"
+                    entry["cancel_reason"] = pl.get("reason")
+        p["open_actions"] = list(act.values())
+        p["in_flight_actions"] = [a for a in act.values()
+                                  if a["state"] == "running"]
         return p
 
     def legacy_state(self, goal_id: str | None = None) -> dict:

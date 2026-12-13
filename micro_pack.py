@@ -25,7 +25,8 @@ REQUIRED_KEYS = ("name", "engine", "alias", "card_gguf", "port", "ctx",
                  "kv", "np", "threads", "fa", "flags", "ot",
                  "vram_need_mib", "ram_need_mib")
 OPTIONAL_KEYS = ("engram", "env", "ngl", "cache_v", "batch", "ubatch",
-                 "api_key", "verified_recipe", "notes", "vram_margin_mib")
+                 "api_key", "verified_recipe", "notes", "vram_margin_mib",
+                 "draft_gguf", "spec_type", "spec_draft_n_max", "draft_ngl")
 INT_KEYS = ("port", "ctx", "np", "threads", "vram_need_mib",
             "ram_need_mib")
 FORBIDDEN_PORTS = (8180, 8186)   # llama-swap + the that_guy endpoint
@@ -79,7 +80,7 @@ def check_files(pack: dict) -> list[str]:
     """File existence (deterministic; the missing-file message carries
     the owner law)."""
     errs = []
-    for k in ("engine", "card_gguf", "engram"):
+    for k in ("engine", "card_gguf", "engram", "draft_gguf"):
         v = pack.get(k)
         if v and not os.path.exists(v):
             errs.append(f"missing file: {v} — Slothitudes never downloads "
@@ -115,6 +116,15 @@ def build_argv(pack: dict, port: int, overrides: dict | None = None
         argv.extend(("-ub", str(p["ubatch"])))
     if p.get("api_key"):
         argv.extend(("--api-key", p["api_key"]))
+    # speculative decoding (SLOTHITUDES drafting, owner 12-13)
+    if p.get("draft_gguf"):
+        argv.extend(("--model-draft", p["draft_gguf"]))
+        if p.get("spec_type"):
+            argv.extend(("--spec-type", p["spec_type"]))
+        if p.get("spec_draft_n_max"):
+            argv.extend(("--spec-draft-n-max", str(p["spec_draft_n_max"])))
+        if p.get("draft_ngl") is not None:
+            argv.extend(("-ngl-draft", str(p["draft_ngl"])))
     return argv
 
 

@@ -603,3 +603,37 @@ plus an external Ledger service.
   → receipt, action state `received`) and timeout round (`sleep 30` vs a
   3s deadline → ActionTimedOut → reconcile observation → unknown, one
   dispatch only), chains verified on scratch ledgers.
+
+## Slothitudes micro-6gb — the house Strata (12-13, owner canon)
+
+Strata's loader cannot read our files (it demands a standard second GGUF
+shard; our qwen4 keeps its experts in the lcpp-q4 fork's **engram**
+sidecar). So we built the wrapper ourselves — same ideas, house rails,
+every judgment gated by the systemone decision wrapper:
+
+- `micro.py` + `micro_pack.py` — `micro launch|status|stop|check|connect|
+  monitor|gate|preset`. Packs reference LOCAL files only (URL refs are
+  schema errors — no downloads, owner law); recipes transcribed verbatim
+  from the known-good llama-swap entries (`verified_recipe: true`).
+- **The card-discipline invariant**: while a micro serve holds the card,
+  micro makes ZERO :8180 calls (a d1 call would double-load the card).
+  d1 gates run before spawn (recipe provenance for verified packs is a
+  FACT, not a judgment; `risk` stays a judgment at floor 0.65);
+  deterministic between; judgment findings defer to `pending_grades/`
+  and resolve via `micro gate resolve` after stop. The gate's own
+  minicpm5 footprint is unloaded pre-spawn.
+- Queue law honored: resident >1024 MiB → refuse with free-it
+  instructions, never evict; unknown card → refuse, never assume free.
+- `audit.jsonl` prev-hash chain, `micro gate replay` tamper check;
+  exit codes 0/1/2/3/4 (ok / deterministic / gate-blocked / infra-down /
+  state misuse).
+- `connect claude-code|hermes|opencode` — env/config adapters; `--check`
+  = canary + echo-tool call graded (d1, or `--rules-ok` exact-match).
+- Live-verified on Lappy: `micro launch qwen4-35b-a3b` (d1 allow 0.85) →
+  serving :8085 → generation answers → Anthropic-shape `/v1/messages`
+  200 on the fork → monitor shows VRAM 4505/6144 + engram paged →
+  connect --check SHIPPED → stop → gate replay chain OK.
+- Gotchas recorded: the fork wants `--lazy-mode on` (flag+value); its
+  `/v1/models` reports the model id as the file PATH (no alias support —
+  connect resolves at runtime); probe calls run no-think (thinking eats
+  token budgets).

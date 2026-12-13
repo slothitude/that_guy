@@ -2578,8 +2578,17 @@ class Handler(BaseHTTPRequestHandler):
                                   encoding="utf-8") as _fh:
                             _st = json.load(_fh)
                         _pn = _st.get("pack", _f[:-5])
+                        _alive = 0
+                        _pid = _st.get("pid")
+                        if isinstance(_pid, int):
+                            try:
+                                with open(f"/proc/{_pid}/cmdline", "rb") as \
+                                        _pf:
+                                    _alive = 1 if _pf.read() else 0
+                            except OSError:
+                                _alive = 0
                         lines.append(f"micro_serve_up"
-                                     f"{{pack=\"{_pn}\"}} 1")
+                                     f"{{pack=\"{_pn}\"}} {_alive}")
                         lines.append(f"micro_serve_port"
                                      f"{{pack=\"{_pn}\"}} "
                                      f"{_st.get('port')}")

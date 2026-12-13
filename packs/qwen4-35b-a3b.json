@@ -10,7 +10,7 @@
  "np": 1,
  "threads": 8,
  "fa": "on",
- "flags": ["--jinja", "--load-mode", "mmap", "--lazy-mode"],
+ "flags": ["--jinja", "--load-mode", "mmap", "--lazy-mode", "on"],
  "ot": ["per_layer_token_embd=CPU", "exps=CPU"],
  "vram_need_mib": 5600,
  "ram_need_mib": 24000,

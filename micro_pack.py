@@ -44,6 +44,8 @@ def validate(pack: dict) -> list[str]:
         if k not in pack:
             errs.append(f"missing key: {k}")
     for k in pack:
+        if k.startswith("_"):
+            continue   # internal keys (_path etc) set by the loader
         if k not in REQUIRED_KEYS and k not in OPTIONAL_KEYS:
             errs.append(f"unknown key: {k}")
     for k in INT_KEYS:
